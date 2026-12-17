@@ -27,7 +27,7 @@ namespace ABPlayer.FieldDebug
             return player.GetStatic<AndroidJavaObject>("currentActivity");
         }
 
-        public static bool Start(string outputPath, int maxWidth = 1600, int maxHeight = 900, int fps = 30, int bitrate = 6_000_000)
+        public static bool Start(string outputPath, int maxWidth = 640, int maxHeight = 360, int fps = 30, int bitrate = 1_500_000)
         {
             try
             {
@@ -65,15 +65,63 @@ namespace ABPlayer.FieldDebug
             try { return RecorderClass.CallStatic<string>("getRecordedResolution") ?? ""; }
             catch { return ""; }
         }
+
+        public static long GetStartedEpochMs()
+        {
+            try { return RecorderClass.CallStatic<long>("getStartedEpochMs"); }
+            catch { return 0L; }
+        }
+
+        public static bool StartTelemetry(string sessionDir)
+        {
+            try { return RecorderClass.CallStatic<bool>("startTelemetry", sessionDir); }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[FieldDebug] Native VrApi telemetry start failed: " + ex.Message);
+                return false;
+            }
+        }
+
+        public static void StopTelemetry()
+        {
+            try { RecorderClass.CallStatic("stopTelemetry"); }
+            catch (Exception ex) { Debug.LogWarning("[FieldDebug] Native VrApi telemetry stop failed: " + ex.Message); }
+        }
+
+        public static string GetTelemetryStatus()
+        {
+            try { return RecorderClass.CallStatic<string>("getTelemetryStatus") ?? ""; }
+            catch { return ""; }
+        }
+
+        public static int GetVrApiCount()
+        {
+            try { return RecorderClass.CallStatic<int>("getVrApiCount"); }
+            catch { return 0; }
+        }
+
+        public static int GetNativeLogCount()
+        {
+            try { return RecorderClass.CallStatic<int>("getNativeLogCount"); }
+            catch { return 0; }
+        }
+
+        public static string GetTelemetrySummaryJson()
+        {
+            try { return RecorderClass.CallStatic<string>("getTelemetrySummaryJson") ?? ""; }
+            catch { return ""; }
+        }
 #else
         static NativeRecState editorState = NativeRecState.Idle;
         static string editorError = "";
         static string editorOutput = "";
+        static long editorStartedEpochMs = 0L;
 
-        public static bool Start(string outputPath, int maxWidth = 1600, int maxHeight = 900, int fps = 30, int bitrate = 6_000_000)
+        public static bool Start(string outputPath, int maxWidth = 640, int maxHeight = 360, int fps = 30, int bitrate = 1_500_000)
         {
             editorOutput = outputPath ?? "";
             editorError = "editor_no_media_projection";
+            editorStartedEpochMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             editorState = NativeRecState.Recording;
             return true;
         }
@@ -95,6 +143,13 @@ namespace ABPlayer.FieldDebug
         public static NativeRecState GetState() => editorState;
         public static string GetLastError() => editorError;
         public static string GetRecordedResolution() => "editor-sim";
+        public static long GetStartedEpochMs() => editorStartedEpochMs;
+        public static bool StartTelemetry(string sessionDir) => false;
+        public static void StopTelemetry() { }
+        public static string GetTelemetryStatus() => "editor_unavailable";
+        public static int GetVrApiCount() => 0;
+        public static int GetNativeLogCount() => 0;
+        public static string GetTelemetrySummaryJson() => "{\"status\":\"editor_unavailable\",\"vrapiSamples\":0,\"nativeLines\":0}";
 #endif
     }
 }

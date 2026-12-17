@@ -10,19 +10,28 @@ namespace ABPlayer
     public sealed class CoverTextureCache
     {
         const int Limit = 96;
+        const long MaxBytes = 64L * 1024L * 1024L;
         const int MaxConcurrentLoads = 6;
         const float FailureRetryDelaySeconds = 60f;
         readonly NetworkManager network;
         readonly Dictionary<string, Texture2D> textures = new();
+        readonly Dictionary<string, long> textureBytes = new();
         readonly Dictionary<string, LinkedListNode<string>> order = new();
         readonly LinkedList<string> recent = new();
         readonly Dictionary<RawImage, string> targets = new();
         readonly Dictionary<RawImage, Texture2D> placeholders = new();
+        readonly struct PendingLoad
+        {
+            public readonly string CacheUrl;
+            public readonly string RawUrl;
+            public PendingLoad(string cacheUrl, string rawUrl) { CacheUrl = cacheUrl; RawUrl = rawUrl; }
+        }
         readonly HashSet<string> loading = new();
-        readonly Queue<string> queue = new();
+        readonly Queue<PendingLoad> queue = new();
         readonly Dictionary<string, float> failedUntil = new();
         readonly List<RawImage> deadTargets = new();
-        int generation, activeLoads, bindCounter;
+        long totalBytes;
+        int generation, trimEpoch, activeLoads, bindCounter;
         public int EvictionEpoch { get; private set; }
 
         public CoverTextureCache(NetworkManager owner) { network = owner; }
@@ -33,6 +42,7 @@ namespace ABPlayer
             if (!image)
             {
                 textures.Remove(url);
+                RemoveByteAccounting(url);
                 if (order.TryGetValue(url, out var deadNode)) { recent.Remove(deadNode); order.Remove(url); }
                 return null;
             }
@@ -80,26 +90,90 @@ namespace ABPlayer
                    host == "bilibili.com" || host.EndsWith(".bilibili.com", System.StringComparison.Ordinal);
         }
 
+        static long EstimateTextureBytes(Texture2D tex)
+        {
+            if (!tex) return 0L;
+            int bpp = tex.format switch
+            {
+                TextureFormat.RGB24 => 3,
+                TextureFormat.RGB565 => 2,
+                TextureFormat.Alpha8 => 1,
+                TextureFormat.R8 => 1,
+                _ => 4
+            };
+            long baseBytes = (long)Mathf.Max(1, tex.width) * Mathf.Max(1, tex.height) * bpp;
+            return tex.mipmapCount > 1 ? (baseBytes * 4L + 2L) / 3L : baseBytes;
+        }
+
+        void SetByteAccounting(string url, long bytes)
+        {
+            if (textureBytes.TryGetValue(url, out long prev)) totalBytes -= prev;
+            textureBytes[url] = bytes;
+            totalBytes += bytes;
+            if (totalBytes < 0L) totalBytes = 0L;
+        }
+
+        void RemoveByteAccounting(string url)
+        {
+            if (textureBytes.TryGetValue(url, out long prev))
+            {
+                totalBytes -= prev;
+                textureBytes.Remove(url);
+                if (totalBytes < 0L) totalBytes = 0L;
+            }
+        }
+
+        static string ResizeBilibiliThumbnailUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || url.IndexOf('@') >= 0 || url.IndexOf('?') >= 0 || url.IndexOf('#') >= 0)
+                return url;
+            if (!System.Uri.TryCreate(url, System.UriKind.Absolute, out var uri)) return url;
+            string host = (uri.Host ?? "").ToLowerInvariant();
+            if (host != "hdslb.com" && !host.EndsWith(".hdslb.com", System.StringComparison.Ordinal))
+                return url;
+            string path = uri.AbsolutePath ?? "";
+            if (!path.StartsWith("/bfs/", System.StringComparison.OrdinalIgnoreCase)) return url;
+            int dot = path.LastIndexOf('.');
+            if (dot < 0 || dot >= path.Length - 1) return url;
+            string ext = path.Substring(dot).ToLowerInvariant();
+            if (ext != ".jpg" && ext != ".jpeg" && ext != ".png") return url;
+            int width = path.IndexOf("/bfs/face/", System.StringComparison.OrdinalIgnoreCase) >= 0 ? 160 : 672;
+            string outExt = ext == ".png" ? ".png" : ".jpg";
+            return url + "@" + width + "w" + outExt;
+        }
+
+        static string TryDeriveRawBilibiliUrl(string cacheUrl)
+        {
+            if (string.IsNullOrEmpty(cacheUrl) || !IsBilibiliImageHost(cacheUrl)) return null;
+            int at = cacheUrl.LastIndexOf('@');
+            if (at <= 0) return null;
+            string suffix = cacheUrl.Substring(at);
+            if (suffix == "@672w.jpg" || suffix == "@672w.png" || suffix == "@160w.jpg" || suffix == "@160w.png")
+                return cacheUrl.Substring(0, at);
+            return null;
+        }
+
         public void Bind(RawImage target, string url, Texture2D placeholder)
         {
             if (!target) return;
-            url = BilibiliClient.NormalizeImageUrl(url);
+            string rawUrl = BilibiliClient.NormalizeImageUrl(url);
+            string cacheUrl = ResizeBilibiliThumbnailUrl(rawUrl);
             if (++bindCounter >= 32 || targets.Count > 128)
             {
                 bindCounter = 0;
                 PruneDeadTargets();
             }
-            targets[target] = url ?? "";
+            targets[target] = cacheUrl ?? "";
             if (placeholder) placeholders[target] = placeholder;
             else placeholders.Remove(target);
-            var image = Get(url);
+            var image = Get(cacheUrl);
             Set(target, image ? image : placeholder ? placeholder : Texture2D.grayTexture);
-            if (!image && !string.IsNullOrEmpty(url) && Application.isPlaying && network && network.isActiveAndEnabled)
+            if (!image && !string.IsNullOrEmpty(cacheUrl) && Application.isPlaying && network && network.isActiveAndEnabled)
             {
-                if (failedUntil.TryGetValue(url, out float retryAt) && Time.unscaledTime < retryAt) return;
-                if (loading.Add(url))
+                if (failedUntil.TryGetValue(cacheUrl, out float retryAt) && Time.unscaledTime < retryAt) return;
+                if (loading.Add(cacheUrl))
                 {
-                    queue.Enqueue(url);
+                    queue.Enqueue(new PendingLoad(cacheUrl, cacheUrl != rawUrl ? rawUrl : null));
                     PumpQueue();
                 }
             }
@@ -130,7 +204,8 @@ namespace ABPlayer
             if (!network || !network.isActiveAndEnabled) return;
             while (activeLoads < MaxConcurrentLoads && queue.Count > 0)
             {
-                string nextUrl = queue.Dequeue();
+                var item = queue.Dequeue();
+                string nextUrl = item.CacheUrl;
                 // A queued URL may outlive its drawer, filter or recycled card. Other visible
                 // consumers can still share the download; otherwise release the dedup slot.
                 if (string.IsNullOrEmpty(nextUrl) || textures.ContainsKey(nextUrl) || !HasDemand(nextUrl))
@@ -139,7 +214,7 @@ namespace ABPlayer
                     continue;
                 }
                 activeLoads++;
-                network.StartCoroutine(Load(nextUrl, generation));
+                network.StartCoroutine(Load(nextUrl, item.RawUrl, generation, trimEpoch));
             }
         }
 
@@ -152,56 +227,104 @@ namespace ABPlayer
             target.GetComponent<RoundedCoverCropper>()?.Sync();
         }
 
-        IEnumerator Load(string url, int version)
+        UnityWebRequest CreateRequest(string url, bool includeBiliReferer, out bool isBiliImage)
+        {
+            var options = DownloadedTextureParams.Default;
+            options.readable = false; options.mipmapChain = true;
+            var request = UnityWebRequestTexture.GetTexture(url, options);
+            try
+            {
+                string token = network.Connections.TokenForRequest(network.avmOrigin, url);
+                isBiliImage = false;
+                if (token.Length > 0)
+                {
+                    request.redirectLimit = 0;
+                    request.SetRequestHeader("X-Access-Token", token);
+                }
+                else if (IsBilibiliImageHost(url))
+                {
+                    isBiliImage = true;
+                    request.SetRequestHeader("User-Agent", BilibiliClient.DefaultUserAgent);
+                    if (includeBiliReferer)
+                        request.SetRequestHeader("Referer", "https://www.bilibili.com/");
+                }
+                request.timeout = 10;
+                return request;
+            }
+            catch
+            {
+                request.Dispose();
+                throw;
+            }
+        }
+
+        IEnumerator Load(string url, string rawFallbackUrl, int version, int loadTrimEpoch)
         {
             Texture2D image = null;
             bool ok = false;
-            UnityWebRequest request = null;
+            bool canceledRetry = false;
+            string requestUrl = url;
+            bool includeReferer = false;
+            bool triedRawFallback = false;
+            bool triedReferer = false;
             try
             {
-                var options = DownloadedTextureParams.Default;
-                options.readable = false; options.mipmapChain = true;
-                request = UnityWebRequestTexture.GetTexture(url, options);
-                string token = network.Connections.TokenForRequest(network.avmOrigin, url);
-                if (token.Length > 0) { request.redirectLimit = 0; request.SetRequestHeader("X-Access-Token", token); }
-                else if (IsBilibiliImageHost(url))
+                for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    request.SetRequestHeader("User-Agent", BilibiliClient.DefaultUserAgent);
-                    request.SetRequestHeader("Referer", "https://www.bilibili.com/");
-                }
-                request.timeout = 10;
-            }
-            catch (System.Exception)
-            {
-                request?.Dispose();
-                request = null;
-            }
+                    UnityWebRequest request;
+                    bool isBiliImage;
+                    try
+                    {
+                        request = CreateRequest(requestUrl, includeBiliReferer: includeReferer, out isBiliImage);
+                    }
+                    catch (System.Exception)
+                    {
+                        break;
+                    }
 
-            if (request != null)
-            {
-                try
-                {
-                    yield return request.SendWebRequest();
-                    if (version == generation && request.result == UnityWebRequest.Result.Success)
+                    long responseCode = 0;
+                    try
                     {
-                        image = DownloadHandlerTexture.GetContent(request);
-                        ok = image != null;
+                        yield return request.SendWebRequest();
+                        responseCode = request.responseCode;
+                        if (version == generation && request.result == UnityWebRequest.Result.Success)
+                        {
+                            image = DownloadHandlerTexture.GetContent(request);
+                            ok = image != null;
+                        }
                     }
-                }
-                finally
-                {
-                    request.Dispose();
-                    if (version == generation)
+                    finally
                     {
-                        activeLoads = Mathf.Max(0, activeLoads - 1);
-                        loading.Remove(url);
+                        request.Dispose();
                     }
+
+                    if (ok || version != generation || !isBiliImage)
+                        break;
+                    if (responseCode == 403 && !triedReferer)
+                    {
+                        if (!HasDemand(url)) { canceledRetry = true; break; }
+                        triedReferer = true;
+                        includeReferer = true;
+                        continue;
+                    }
+                    if ((responseCode == 400 || responseCode == 404) && !triedRawFallback &&
+                        !string.IsNullOrEmpty(rawFallbackUrl) && rawFallbackUrl != requestUrl)
+                    {
+                        if (!HasDemand(url)) { canceledRetry = true; break; }
+                        triedRawFallback = true;
+                        requestUrl = rawFallbackUrl;
+                        continue;
+                    }
+                    break;
                 }
             }
-            else if (version == generation)
+            finally
             {
-                activeLoads = Mathf.Max(0, activeLoads - 1);
-                loading.Remove(url);
+                if (version == generation)
+                {
+                    activeLoads = Mathf.Max(0, activeLoads - 1);
+                    loading.Remove(url);
+                }
             }
 
             if (version != generation)
@@ -212,7 +335,15 @@ namespace ABPlayer
 
             if (!ok)
             {
-                failedUntil[url] = Time.unscaledTime + FailureRetryDelaySeconds;
+                if (!canceledRetry)
+                    failedUntil[url] = Time.unscaledTime + FailureRetryDelaySeconds;
+                PumpQueue();
+                yield break;
+            }
+
+            if (loadTrimEpoch != trimEpoch && !HasDemand(url))
+            {
+                Object.Destroy(image);
                 PumpQueue();
                 yield break;
             }
@@ -223,6 +354,7 @@ namespace ABPlayer
             if (textures.TryGetValue(url, out var existingTex) && existingTex != image)
                 overwrittenTex = existingTex;
             textures[url] = image;
+            SetByteAccounting(url, EstimateTextureBytes(image));
             if (order.TryGetValue(url, out var existingNode))
                 recent.Remove(existingNode);
             order[url] = recent.AddFirst(url);
@@ -241,7 +373,7 @@ namespace ABPlayer
             if (overwrittenTex) Object.Destroy(overwrittenTex);
 
             bool evictedAny = false;
-            for (var node = recent.Last; node != null && textures.Count > Limit;)
+            for (var node = recent.Last; node != null && (textures.Count > Limit || totalBytes > MaxBytes);)
             {
                 var older = node.Previous;
                 string candidateUrl = node.Value;
@@ -253,6 +385,7 @@ namespace ABPlayer
                             RestorePlaceholder(pair.Key);
                     Object.Destroy(evictedTex);
                     textures.Remove(candidateUrl);
+                    RemoveByteAccounting(candidateUrl);
                     order.Remove(candidateUrl);
                     recent.Remove(node);
                     evictedAny = true;
@@ -261,6 +394,35 @@ namespace ABPlayer
             }
             if (evictedAny) EvictionEpoch++;
             PumpQueue();
+        }
+
+        public void TrimUnused()
+        {
+            trimEpoch++;
+            PruneDeadTargets();
+            bool evictedAny = false;
+            for (var node = recent.Last; node != null;)
+            {
+                var older = node.Previous;
+                string candidateUrl = node.Value;
+                if (!HasDemand(candidateUrl))
+                {
+                    if (textures.TryGetValue(candidateUrl, out var evictedTex))
+                    {
+                        foreach (var pair in targets)
+                            if (pair.Key && pair.Value == candidateUrl && pair.Key.texture == evictedTex)
+                                RestorePlaceholder(pair.Key);
+                        if (evictedTex) Object.Destroy(evictedTex);
+                        textures.Remove(candidateUrl);
+                    }
+                    RemoveByteAccounting(candidateUrl);
+                    order.Remove(candidateUrl);
+                    recent.Remove(node);
+                    evictedAny = true;
+                }
+                node = older;
+            }
+            if (evictedAny) EvictionEpoch++;
         }
 
         public void ClearForOrigin(string origin)
@@ -283,6 +445,7 @@ namespace ABPlayer
                         RestorePlaceholder(pair.Key);
                 if (tex) Object.Destroy(tex);
                 textures.Remove(url);
+                RemoveByteAccounting(url);
                 if (order.TryGetValue(url, out var node)) { recent.Remove(node); order.Remove(url); }
             }
             var failedKeys = failedUntil.Keys.Where(u => u.StartsWith(prefix, System.StringComparison.OrdinalIgnoreCase)).ToList();
@@ -306,7 +469,7 @@ namespace ABPlayer
                     if (!originStillActive && u.StartsWith(prefix, System.StringComparison.OrdinalIgnoreCase)) continue;
                     if (textures.ContainsKey(u)) continue;
                     if (failedUntil.TryGetValue(u, out float retryAt) && Time.unscaledTime < retryAt) continue;
-                    if (loading.Add(u)) queue.Enqueue(u);
+                    if (loading.Add(u)) queue.Enqueue(new PendingLoad(u, TryDeriveRawBilibiliUrl(u)));
                 }
                 PumpQueue();
             }
@@ -320,7 +483,7 @@ namespace ABPlayer
             foreach (var pair in targets)
                 if (pair.Key) RestorePlaceholder(pair.Key);
             foreach (var texture in textures.Values) if (texture) Object.Destroy(texture);
-            textures.Clear(); order.Clear(); recent.Clear(); loading.Clear(); queue.Clear(); failedUntil.Clear(); targets.Clear(); placeholders.Clear();
+            textures.Clear(); textureBytes.Clear(); totalBytes = 0L; order.Clear(); recent.Clear(); loading.Clear(); queue.Clear(); failedUntil.Clear(); targets.Clear(); placeholders.Clear();
         }
     }
 }

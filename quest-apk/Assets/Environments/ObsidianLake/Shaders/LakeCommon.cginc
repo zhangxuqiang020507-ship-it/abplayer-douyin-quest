@@ -88,6 +88,17 @@ half3 LakeStars(float3 d, float pixelAngle, float time)
          + LakeStarLayer(f * 44.0, face * 977.0 + 500.0, pixelAngle * 44.0, 0.13, 0.012, 0.03, 1.6, time);
 }
 
+// Single bright star layer for rippled water reflections (faint 150x stars dissolve below water roughness).
+half3 LakeStarsReflection(float3 d, float pixelAngle, float time)
+{
+    float3 a = abs(d);
+    float2 f; float face;
+    if (a.x >= a.y && a.x >= a.z) { f = d.yz / a.x; face = d.x > 0 ? 0 : 1; }
+    else if (a.y >= a.z) { f = d.xz / a.y; face = d.y > 0 ? 2 : 3; }
+    else { f = d.xy / a.z; face = d.z > 0 ? 4 : 5; }
+    return LakeStarLayer(f * 44.0, face * 977.0 + 500.0, pixelAngle * 44.0, 0.13, 0.012, 0.03, 1.6, time);
+}
+
 half3 LakeFilmAverage()
 {
     if (_LakeScreenCenter.w < 0.5) return 0;
@@ -108,7 +119,7 @@ half3 LakeSkyReflection(float3 d, float lod)
 //   stretch:  metres of extra smear along the screen's vertical axis. On water
 //             that axis is the line of sight, where real reflections streak.
 //   edgeSoft: metres over which the reflected frame fades out at its borders.
-half4 LakeScreenAlongRay(float3 origin, float3 dir, float spread, float minLod, float stretch, float edgeSoft)
+half4 LakeScreenAlongRayWithAvg(float3 origin, float3 dir, float spread, float minLod, float stretch, float edgeSoft, half3 filmAvg)
 {
     if (_LakeScreenCenter.w < 0.5) return 0;
     float3 right = _LakeScreenRight.xyz;
@@ -130,21 +141,30 @@ half4 LakeScreenAlongRay(float3 origin, float3 dir, float spread, float minLod, 
     float soft = edgeSoft + blur;
     // Most of the fade sits inside the frame, so the border never reads as a cut.
     half cover = smoothstep(-0.35 * soft, soft, edge) * travelFade;
-    float lod = max(minLod, log2(max(1.0, blur / (2.0 * extent.x) * _LakeScreenParams.w)));
-    float2 uv = saturate(local * 0.5 + 0.5);
-    float2 smear = float2(0, (stretch + blur * 0.5) / (2.0 * extent.y));
-    half3 frame = tex2Dlod(_LakeScreenTex, float4(uv, 0, lod)).rgb * 0.4h
-                + tex2Dlod(_LakeScreenTex, float4(saturate(uv + smear), 0, lod + 0.5)).rgb * 0.3h
-                + tex2Dlod(_LakeScreenTex, float4(saturate(uv - smear), 0, lod + 0.5)).rgb * 0.3h;
-    frame *= _LakeScreenParams.x;
+    half3 frame = 0;
+    if (cover > 0.001h)
+    {
+        float lod = max(minLod, log2(max(1.0, blur / (2.0 * extent.x) * _LakeScreenParams.w)));
+        float2 uv = saturate(local * 0.5 + 0.5);
+        float2 smear = float2(0, (stretch + blur * 0.5) / (2.0 * extent.y));
+        frame = tex2Dlod(_LakeScreenTex, float4(uv, 0, lod)).rgb * 0.4h
+              + tex2Dlod(_LakeScreenTex, float4(saturate(uv + smear), 0, lod + 0.5)).rgb * 0.3h
+              + tex2Dlod(_LakeScreenTex, float4(saturate(uv - smear), 0, lod + 0.5)).rgb * 0.3h;
+        frame *= _LakeScreenParams.x;
+    }
     float2 outside = max(abs(local) - 1.0, 0.0) * extent;
     float outDist = length(outside);
     half halo = _LakeScreenParams.z * exp(-outDist / (0.35 + soft * 1.15)) * (1 - cover) * travelFade;
-    return half4(frame * cover + LakeFilmAverage() * halo, cover);
+    return half4(frame * cover + filmAvg * halo, cover);
+}
+
+half4 LakeScreenAlongRay(float3 origin, float3 dir, float spread, float minLod, float stretch, float edgeSoft)
+{
+    return LakeScreenAlongRayWithAvg(origin, dir, spread, minLod, stretch, edgeSoft, LakeFilmAverage());
 }
 
 // The screen treated as one area light at its centre.
-half3 LakeFilmIrradiance(float3 p, float3 n)
+half3 LakeFilmIrradianceWithAvg(float3 p, float3 n, half3 filmAvg)
 {
     if (_LakeScreenCenter.w < 0.5) return 0;
     float3 toScreen = _LakeScreenCenter.xyz - p;
@@ -152,6 +172,11 @@ half3 LakeFilmIrradiance(float3 p, float3 n)
     float3 l = toScreen * rsqrt(d2);
     float3 sn = normalize(cross(_LakeScreenRight.xyz, _LakeScreenUp.xyz));
     float area = 4.0 * length(_LakeScreenRight.xyz) * length(_LakeScreenUp.xyz);
-    return LakeFilmAverage() * (saturate(dot(n, l)) * abs(dot(sn, l)) * area / (3.14159 * (d2 + area * 0.25)));
+    return filmAvg * (saturate(dot(n, l)) * abs(dot(sn, l)) * area / (3.14159 * (d2 + area * 0.25)));
+}
+
+half3 LakeFilmIrradiance(float3 p, float3 n)
+{
+    return LakeFilmIrradianceWithAvg(p, n, LakeFilmAverage());
 }
 #endif

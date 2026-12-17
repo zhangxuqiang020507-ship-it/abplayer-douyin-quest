@@ -262,6 +262,7 @@ namespace ABPlayer
             SetResumeTransitionActive(false);
             pendingSeekTargetMs = -1;
             NativeBuffersThisSelection = 0;
+            ActiveVideoWidth = ActiveVideoHeight = 0;
             HighestResolutionWidth.Value = HighestResolutionP.Value = 0;
             HighestBitrate.Value = 0;
             PlaybackError = LastResumeOutcome = null;
@@ -295,6 +296,7 @@ namespace ABPlayer
             PlaybackRequested?.Invoke(currentTrackedContentId, currentTrackedPlaySessionId);
             if (IsAndroidPlayer)
             {
+                PlayerApp.GetNetworkManager()?.Covers?.TrimUnused();
                 if (Mathf.Abs(PlaybackSpeed - 1f) >= 0.005f) CallPlayerApi("SetPlaybackSpeed", PlaybackSpeed);
                 bool ok = startPositionMs > 0
                     ? CallPlayerApi("PlayItemAt", url, currentTrackedContentId, currentTrackedPlaySessionId, track, HeaderJson(headers), StereoLayout, startPositionMs)
@@ -344,6 +346,7 @@ namespace ABPlayer
             PlaybackRequested?.Invoke(currentTrackedContentId, currentTrackedPlaySessionId);
             if (IsAndroidPlayer)
             {
+                PlayerApp.GetNetworkManager()?.Covers?.TrimUnused();
                 if (Mathf.Abs(PlaybackSpeed - 1f) >= 0.005f) CallPlayerApi("SetPlaybackSpeed", PlaybackSpeed);
                 long clampedStart = allowSeek && startPositionMs > 0 ? startPositionMs : 0L;
                 bool ok = CallPlayerApi("PlayDescriptorAt", descriptor.ToNativeJson(), currentTrackedContentId,
@@ -407,6 +410,7 @@ namespace ABPlayer
             foldingStart = -1;
             switchDeadline = Time.realtimeSinceStartupAsDouble + 14;
             nextDesktopAlignment = Time.realtimeSinceStartupAsDouble + .6;
+            SyncFlatMonoHalfState(false);
             if (IsAndroidPlayer && !CallPlayerApi("CommitTrackSwitch", secondaryTrack, blendSeconds))
             {
                 switchPending = false;

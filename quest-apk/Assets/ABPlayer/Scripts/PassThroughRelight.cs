@@ -12,6 +12,7 @@ namespace ABPlayer
         const float DarkAlbedoGamma = 0.78f;
         const float DarkAlbedoSaturationScale = 0.94f;
         const float LutBlendSpeed = 5.5f;
+        internal const float LightingSampleIntervalSeconds = 0.05f;
 
         OVRPassthroughLayer layer;
         OVRManager ovrManager;
@@ -28,6 +29,40 @@ namespace ABPlayer
         Texture bound, requestedTexture;
         string boundSession, requestedSession;
         int averageSubmittedFrame = -1;
+        bool averageInitialized, averageReadbackDirty;
+        int lastSampledNativeBuffers = -1;
+        int lastSampledStereoLayout = -1;
+        long lastSampledDesktopPosMs = long.MinValue;
+        float nextDesktopSampleAt;
+        int readbackErrorRetries;
+        float nextReadbackRetryAt;
+        const int MaxReadbackErrorRetries = 5;
+        const float FastReadbackRetryDelaySeconds = 0.1f;
+        const float SlowReadbackRetryDelaySeconds = 1.0f;
+
+        public static bool ShouldRefreshVideoLighting(
+            bool isAndroid,
+            bool rtRecreated,
+            bool initialized,
+            bool textureOrSessionChanged,
+            int stereoLayout,
+            int lastStereoLayout,
+            int nativeBuffers,
+            int lastNativeBuffers,
+            bool isPlaying,
+            long positionMs,
+            long lastPositionMs,
+            float nowUnscaled,
+            float nextDesktopSampleAt)
+        {
+            if (rtRecreated || !initialized || textureOrSessionChanged || stereoLayout != lastStereoLayout)
+                return true;
+            if (isAndroid)
+                return nativeBuffers != lastNativeBuffers;
+            if (!isPlaying)
+                return positionMs != lastPositionMs;
+            return nowUnscaled >= nextDesktopSampleAt;
+        }
 
         internal Color SmoothedColor => smoothed;
         internal Color AmbientTint => ambientTint;
@@ -72,12 +107,21 @@ namespace ABPlayer
 
             Texture source = player.VideoTexture;
             bool playing = source && player.HasFrame && !Relighted.GetNotInFeedOrJustSwitchedToAFeedButNoVideoPlaying();
-            if (source != bound || boundSession != player.currentTrackedPlaySessionId)
+            bool sourceChanged = source != bound || boundSession != player.currentTrackedPlaySessionId;
+            if (sourceChanged)
             {
                 bound = source;
                 boundSession = player.currentTrackedPlaySessionId;
                 sampled = false;
                 averageSubmittedFrame = -1;
+                averageInitialized = false;
+                averageReadbackDirty = false;
+                lastSampledNativeBuffers = -1;
+                lastSampledStereoLayout = -1;
+                lastSampledDesktopPosMs = long.MinValue;
+                nextDesktopSampleAt = 0f;
+                readbackErrorRetries = 0;
+                nextReadbackRetryAt = 0f;
                 if (average.material)
                 {
                     average.material.SetTexture("_Tex", source);
@@ -87,18 +131,47 @@ namespace ABPlayer
             }
             if (playing && SystemInfo.supportsAsyncGPUReadback && average.material)
             {
-                if (!average.IsCreated()) average.Create();
+                bool rtRecreated = false;
+                if (!average.IsCreated())
+                {
+                    average.Create();
+                    rtRecreated = true;
+                    averageSubmittedFrame = -1;
+                    averageReadbackDirty = false;
+                }
                 // CustomRenderTexture.Update queues work for the next frame. Read a sample
-                // only after this selection has actually had an update on the GPU.
-                if (!pending && averageSubmittedFrame >= 0 && averageSubmittedFrame != Time.frameCount)
+                // only after a fresh video lighting frame has actually updated on the GPU.
+                if (!pending && averageReadbackDirty && averageSubmittedFrame >= 0 &&
+                    averageSubmittedFrame != Time.frameCount && Time.unscaledTime >= nextReadbackRetryAt)
                 {
                     pending = true;
+                    averageReadbackDirty = false;
                     requestedTexture = source;
                     requestedSession = boundSession;
                     AsyncGPUReadback.Request(average, 0, OnReadback);
                 }
-                average.Update();
-                averageSubmittedFrame = Time.frameCount;
+                bool sourceDirty = ShouldRefreshVideoLighting(
+                    Application.platform == RuntimePlatform.Android,
+                    rtRecreated,
+                    averageInitialized,
+                    sourceChanged,
+                    player.StereoLayout, lastSampledStereoLayout,
+                    player.NativeBuffersThisSelection, lastSampledNativeBuffers,
+                    player.IsPlaying.Value, player.PositionMs, lastSampledDesktopPosMs,
+                    Time.unscaledTime, nextDesktopSampleAt);
+                if (sourceDirty)
+                {
+                    average.Update();
+                    averageSubmittedFrame = Time.frameCount;
+                    averageReadbackDirty = true;
+                    averageInitialized = true;
+                    readbackErrorRetries = 0;
+                    nextReadbackRetryAt = 0f;
+                    lastSampledNativeBuffers = player.NativeBuffersThisSelection;
+                    lastSampledStereoLayout = player.StereoLayout;
+                    lastSampledDesktopPosMs = player.PositionMs;
+                    nextDesktopSampleAt = Time.unscaledTime + LightingSampleIntervalSeconds;
+                }
             }
 
             bool immersiveRelight = roomVisible && Relighted.GetImmersiveRelightMode();
@@ -190,12 +263,34 @@ namespace ABPlayer
         void OnReadback(AsyncGPUReadbackRequest request)
         {
             pending = false;
-            if (!this || request.hasError || !isActiveAndEnabled || !player ||
+            if (!this || !isActiveAndEnabled || !player ||
                 requestedTexture != player.VideoTexture || requestedSession != player.currentTrackedPlaySessionId) return;
+            if (request.hasError)
+            {
+                ScheduleReadbackRetry();
+                return;
+            }
             var pixels = request.GetData<Color32>();
-            if (pixels.Length == 0) return;
+            if (pixels.Length == 0)
+            {
+                ScheduleReadbackRetry();
+                return;
+            }
+            readbackErrorRetries = 0;
+            nextReadbackRetryAt = 0f;
             sample = pixels[0];
             sampled = true;
+        }
+
+        void ScheduleReadbackRetry()
+        {
+            float delay = readbackErrorRetries < MaxReadbackErrorRetries
+                ? FastReadbackRetryDelaySeconds
+                : SlowReadbackRetryDelaySeconds;
+            if (readbackErrorRetries < MaxReadbackErrorRetries)
+                readbackErrorRetries++;
+            averageReadbackDirty = true;
+            nextReadbackRetryAt = Time.unscaledTime + delay;
         }
 
         bool EnsureDarkAlbedoLut()
@@ -308,7 +403,15 @@ namespace ABPlayer
             }
         }
 
-        void OnDisable() => ClearLutFromLayer();
+        void OnDisable()
+        {
+            ClearLutFromLayer();
+            averageInitialized = false;
+            averageReadbackDirty = false;
+            averageSubmittedFrame = -1;
+            readbackErrorRetries = 0;
+            nextReadbackRetryAt = 0f;
+        }
         void OnDestroy() => DisposeLut();
 
         static float Logistic(float x) => 1f / (1f + Mathf.Exp(-8f * x));

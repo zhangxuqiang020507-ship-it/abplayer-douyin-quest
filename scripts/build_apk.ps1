@@ -4,11 +4,15 @@
 param(
     [switch]$BaselineCheck,
     [switch]$Release,
+    [switch]$FieldDebug,
     [string]$Unity = $env:UNITY_EDITOR,
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$VersionBase = '1.2.0'
 )
 $ErrorActionPreference = 'Stop'
-if ($Release -and $BaselineCheck) { throw '-BaselineCheck and -Release are mutually exclusive' }
+if ((@($Release, $BaselineCheck, $FieldDebug) | Where-Object { $_ }).Count -gt 1) {
+    throw '-BaselineCheck, -Release, and -FieldDebug are mutually exclusive'
+}
+$signWithReleaseCert = $Release -or $FieldDebug
 $root = Split-Path -Parent $PSScriptRoot
 $project = Join-Path $root 'quest-apk'
 $settings = Join-Path $project 'ProjectSettings/ProjectSettings.asset'
@@ -17,7 +21,7 @@ $keys = 'ABPLAYER_RELEASE_KEYSTORE', 'ABPLAYER_RELEASE_STORE_PASS', 'ABPLAYER_RE
         'ABPLAYER_RELEASE_KEY_PASS', 'ABPLAYER_RELEASE_CERT_SHA256'
 $signing = @{}
 foreach ($key in $keys) { $signing[$key] = [Environment]::GetEnvironmentVariable($key) }
-if ($Release) {
+if ($signWithReleaseCert) {
     $missing = @($keys | Where-Object { [string]::IsNullOrWhiteSpace($signing[$_]) })
     if ($missing.Count) { throw "Release signing requires: $($missing -join ', ')" }
     $pin = $signing.ABPLAYER_RELEASE_CERT_SHA256 -replace '[:\s]', ''
@@ -62,17 +66,27 @@ if ($Release) {
         throw 'Check Android scripting defines and disable ABPLAYER_DEV_DEFAULTS before release'
     }
 }
+elseif ($FieldDebug) {
+    $definesPattern = [regex]'(?m)^  scriptingDefineSymbols:[^\r\n]*(?:\r?\n    [^\r\n]*)*'
+    $defines = $definesPattern.Match($raw).Value
+    if (!$defines -or $defines -notmatch '(?m)^    Android: [^\r\n]*\bABPLAYER_FIELD_DEBUG\b') {
+        throw 'Enable ABPLAYER_FIELD_DEBUG in Android scripting defines before building -FieldDebug'
+    }
+    if ($defines -match '(?m)^    Android: [^\r\n]*\bABPLAYER_DEV_DEFAULTS\b') {
+        throw 'Disable ABPLAYER_DEV_DEFAULTS before building signed -FieldDebug'
+    }
+}
 if ($pattern.Matches($raw).Count -ne 1) { throw 'Expected one AndroidBundleVersionCode' }
 if ($namePattern.Matches($raw).Count -ne 1) { throw 'Expected one bundleVersion' }
 $current = [int]$pattern.Match($raw).Value
-$code = if ($BaselineCheck) { $current } else { $current + 1 }
+$code = if ($BaselineCheck -or $FieldDebug) { $current } else { $current + 1 }
 if ($code -lt 1 -or $code -gt 2100000000) { throw 'Android versionCode out of range' }
 if ($contract.android_package -cne 'com.abplayer.vr' -or $contract.pairing_scheme -cne 'abplayer-dist' -or
     $contract.protocol_version -ne 2 -or !$raw.Contains("    Android: $($contract.android_package)")) {
     throw 'Android identity mismatch with schema_version.json'
 }
-$versionName = if ($BaselineCheck) { "$VersionBase-baseline.$code" } elseif ($Release) { "$VersionBase+$code" } else { "$VersionBase-dev.$code" }
-$name = if ($BaselineCheck) { 'ABPlayer-Baseline.apk' } elseif ($Release) { 'ABPlayer-Release.apk' } else { 'ABPlayer.apk' }
+$versionName = if ($BaselineCheck) { "$VersionBase-baseline.$code" } elseif ($Release) { "$VersionBase+$code" } elseif ($FieldDebug) { "$VersionBase-fielddebug.$code" } else { "$VersionBase-dev.$code" }
+$name = if ($BaselineCheck) { 'ABPlayer-Baseline.apk' } elseif ($Release) { 'ABPlayer-Release.apk' } elseif ($FieldDebug) { 'ABPlayer-FieldDebug.apk' } else { 'ABPlayer.apk' }
 $prevScratch = $env:ABPLAYER_VERIFY_SCRATCH
 $prevCode = $env:ABPLAYER_VERSION_CODE
 $prevVersionName = $env:ABPLAYER_VERSION_NAME
@@ -94,12 +108,12 @@ try {
     py -3 -B "$PSScriptRoot/unity_batch.py" $Unity -batchmode -nographics -quit -buildTarget Android -projectPath $project -executeMethod $builder -logFile "$work/build.log"
     if ($LASTEXITCODE -ne 0) { throw "Unity APK build failed ($LASTEXITCODE)" }
     if (!(Test-Path -LiteralPath $apk -PathType Leaf)) { throw "No new APK at $apk" }
-    if ($Release) {
-        if ($definesPattern.Match([IO.File]::ReadAllText($settings)).Value -cne $defines) {
+    if ($signWithReleaseCert) {
+        if ($Release -and $definesPattern.Match([IO.File]::ReadAllText($settings)).Value -cne $defines) {
             throw 'Unity did not restore the project scripting defines'
         }
         # Keep signing material out of project settings, command lines and build logs.
-        $signed = Join-Path $work 'ABPlayer-Release.apk'
+        $signed = Join-Path $work $name
         $process = [Diagnostics.ProcessStartInfo]::new($java)
         $process.UseShellExecute = $false
         $process.CreateNoWindow = $true
@@ -128,6 +142,9 @@ try {
     if ($Release -and ($report.build -cne 'Release' -or $report.fieldDebug -ne $false -or $report.debugProbe -ne $false)) {
         throw 'Recorder or debugging payload in release APK'
     }
+    if ($FieldDebug -and ($report.build -cne 'Release' -or $report.fieldDebug -ne $true -or $report.debugProbe -ne $false)) {
+        throw 'Expected non-development FieldDebug APK with REC & VrApi telemetry module'
+    }
     $audit
     $signature = (& $java -jar $signer.FullName verify --verbose --print-certs $apk) -join "`n"
     if ($LASTEXITCODE -ne 0) { throw "Invalid APK signature ($LASTEXITCODE)" }
@@ -137,7 +154,7 @@ try {
         throw 'Expected one verified APK v2/v3 signer'
     }
     $actualPin = $Matches[1]
-    if ($Release -and ($actualPin -ine $pin -or $signature -match '(?im)^Signer #1 certificate DN: .*CN\s*=\s*Android Debug\b')) {
+    if ($signWithReleaseCert -and ($actualPin -ine $pin -or $signature -match '(?im)^Signer #1 certificate DN: .*CN\s*=\s*Android Debug\b')) {
         throw 'APK release certificate mismatch or debug signer'
     }
     $after = [IO.File]::ReadAllText($settings)
@@ -150,7 +167,7 @@ try {
     [IO.File]::Copy($apk, $out, $true)
     $sha = (Get-FileHash -LiteralPath $out).Hash
     if ($sha -ne (Get-FileHash -LiteralPath $apk).Hash) { throw 'APK copy mismatch' }
-    if (!$BaselineCheck) {
+    if (!$BaselineCheck -and !$FieldDebug) {
         $updated = $namePattern.Replace($pattern.Replace($after, [string]$code), $versionName)
         [IO.File]::WriteAllText($settings, $updated, [Text.UTF8Encoding]::new($false))
     }

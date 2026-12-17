@@ -22,16 +22,18 @@ public final class ScreenRecorder {
 
     private static final Object LOCK = new Object();
     private static volatile int state = STATE_IDLE;
+    private static volatile long activeSessionToken = 0L;
     private static volatile String lastError = "";
     private static volatile String lastOutputPath = "";
     private static volatile String recordedResolution = "";
     private static volatile long startedAtMs = 0L;
+    private static volatile long startedEpochMs = 0L;
 
     static volatile String pendingOutputPath = "";
-    static volatile int pendingMaxWidth = 1280;
-    static volatile int pendingMaxHeight = 720;
+    static volatile int pendingMaxWidth = 640;
+    static volatile int pendingMaxHeight = 360;
     static volatile int pendingFps = 30;
-    static volatile int pendingBitrate = 6_000_000;
+    static volatile int pendingBitrate = 1_500_000;
 
     private static Context appContext;
 
@@ -42,6 +44,7 @@ public final class ScreenRecorder {
             lastError = "invalid_arguments";
             return false;
         }
+        long token;
         synchronized (LOCK) {
             if (state != STATE_IDLE) {
                 lastError = "already_active";
@@ -63,30 +66,38 @@ public final class ScreenRecorder {
             lastOutputPath = outputPath;
             recordedResolution = "";
             startedAtMs = 0L;
+            startedEpochMs = 0L;
+            token = ++activeSessionToken;
             state = STATE_REQUESTING;
         }
 
         try {
             Intent intent = new Intent(unityActivity, ScreenRecordActivity.class);
             intent.addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            intent.putExtra(ScreenRecordService.EXTRA_SESSION_TOKEN, token);
             unityActivity.startActivity(intent);
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "Failed to launch screen capture consent activity", t);
-            fail("launch_consent_failed:" + t.getClass().getSimpleName());
+            fail(token, "launch_consent_failed:" + t.getClass().getSimpleName());
             return false;
         }
     }
 
     public static void stop() {
         Context ctx;
+        long stopToken;
         synchronized (LOCK) {
             if (state == STATE_IDLE || state == STATE_STOPPING) return;
             if (state == STATE_REQUESTING) {
+                // Invalidate any in-flight consent/service startup immediately so a late startForegroundService
+                // cannot resurrect recording after the user already cancelled.
+                activeSessionToken++;
                 state = STATE_IDLE;
                 lastError = "cancelled_while_requesting";
                 return;
             }
+            stopToken = activeSessionToken;
             state = STATE_STOPPING;
             ctx = appContext;
         }
@@ -94,13 +105,14 @@ public final class ScreenRecorder {
             try {
                 Intent stopIntent = new Intent(ctx, ScreenRecordService.class);
                 stopIntent.setAction(ScreenRecordService.ACTION_STOP);
+                stopIntent.putExtra(ScreenRecordService.EXTRA_SESSION_TOKEN, stopToken);
                 ctx.startService(stopIntent);
             } catch (Throwable t) {
                 Log.e(TAG, "Failed to dispatch stop intent", t);
-                ScreenRecordService.stopActiveNow();
+                ScreenRecordService.stopActiveNow(stopToken);
             }
         } else {
-            ScreenRecordService.stopActiveNow();
+            ScreenRecordService.stopActiveNow(stopToken);
         }
     }
 
@@ -110,11 +122,19 @@ public final class ScreenRecorder {
     public static String getLastOutputPath() { return lastOutputPath != null ? lastOutputPath : ""; }
     public static String getRecordedResolution() { return recordedResolution != null ? recordedResolution : ""; }
     public static long getStartedAtMs() { return startedAtMs; }
+    public static long getStartedEpochMs() { return startedEpochMs; }
 
-    static void onConsentGranted(Context context, int resultCode, Intent resultData) {
+    public static boolean startTelemetry(String sessionDir) { return VrApiLogcatCollector.start(sessionDir); }
+    public static void stopTelemetry() { VrApiLogcatCollector.stop(); }
+    public static String getTelemetryStatus() { return VrApiLogcatCollector.getStatus(); }
+    public static int getVrApiCount() { return VrApiLogcatCollector.getVrApiCount(); }
+    public static int getNativeLogCount() { return VrApiLogcatCollector.getNativeLogCount(); }
+    public static String getTelemetrySummaryJson() { return VrApiLogcatCollector.getSummaryJson(); }
+
+    static void onConsentGranted(Context context, long token, int resultCode, Intent resultData) {
         synchronized (LOCK) {
-            if (state != STATE_REQUESTING) {
-                Log.w(TAG, "Consent returned after request was cancelled");
+            if (token == 0L || token != activeSessionToken || state != STATE_REQUESTING) {
+                Log.w(TAG, "Consent returned for stale or cancelled session (token=" + token + ")");
                 return;
             }
             appContext = context.getApplicationContext();
@@ -122,6 +142,7 @@ public final class ScreenRecorder {
         try {
             Intent svc = new Intent(context, ScreenRecordService.class);
             svc.setAction(ScreenRecordService.ACTION_START);
+            svc.putExtra(ScreenRecordService.EXTRA_SESSION_TOKEN, token);
             svc.putExtra(ScreenRecordService.EXTRA_RESULT_CODE, resultCode);
             svc.putExtra(ScreenRecordService.EXTRA_RESULT_DATA, resultData);
             svc.putExtra(ScreenRecordService.EXTRA_OUTPUT_PATH, pendingOutputPath);
@@ -136,22 +157,37 @@ public final class ScreenRecorder {
             }
         } catch (Throwable t) {
             Log.e(TAG, "Failed to start foreground recording service", t);
-            fail("start_service_failed:" + t.getClass().getSimpleName() + ":" + t.getMessage());
+            fail(token, "start_service_failed:" + t.getClass().getSimpleName() + ":" + t.getMessage());
         }
     }
 
-    static void onRecordingStarted(String resolution, long elapsedMs) {
+    static boolean isSessionTokenCurrent(long token) {
         synchronized (LOCK) {
+            return token != 0L && token == activeSessionToken && state == STATE_REQUESTING;
+        }
+    }
+
+    static boolean onRecordingStarted(long token, String resolution, long elapsedMs) {
+        synchronized (LOCK) {
+            if (token == 0L || token != activeSessionToken || state != STATE_REQUESTING) {
+                Log.w(TAG, "Discarding stale ScreenRecordService start after cancellation (token=" + token + ")");
+                return false;
+            }
             recordedResolution = resolution;
             startedAtMs = elapsedMs;
+            startedEpochMs = System.currentTimeMillis();
             lastError = "";
             state = STATE_RECORDING;
         }
         Log.i(TAG, "Screen recording started: " + resolution + " -> " + lastOutputPath);
+        return true;
     }
 
-    static void onRecordingStopped(String errorOrEmpty) {
+    static void onRecordingStopped(long token, String errorOrEmpty) {
         synchronized (LOCK) {
+            if (token != 0L && token != activeSessionToken) {
+                return;
+            }
             if (errorOrEmpty != null && !errorOrEmpty.isEmpty()) {
                 lastError = errorOrEmpty;
             }
@@ -160,11 +196,18 @@ public final class ScreenRecorder {
         Log.i(TAG, "Screen recording stopped. error=" + (errorOrEmpty == null ? "" : errorOrEmpty));
     }
 
-    static void fail(String reason) {
+    static void fail(long token, String reason) {
         synchronized (LOCK) {
+            if (token != 0L && token != activeSessionToken) {
+                return;
+            }
             lastError = reason != null ? reason : "unknown_error";
             state = STATE_IDLE;
         }
         Log.w(TAG, "Screen recording failed: " + lastError);
+    }
+
+    static void fail(String reason) {
+        fail(0L, reason);
     }
 }

@@ -67,7 +67,7 @@ RETIRED_TYPES = ("UIThemeToggle", "UIThemeGraphicStyle", "UIThemeSpriteStyle",
                  "EnableFrostedGlassUIPanelView", "SwitchEnvironmentManager")
 PLAYER_CALLBACKS = {
     "OnFlatOverlayModeEnabled", "OnFlatOverlayModeDisabled", "OnPanoModeEnabled", "OnPanoModeDisabled",
-    "UpdateVideoTime", "UpdateVideoProgressSliderValue", "OnVideoHighestResolutionChanged", "OnPlaybackEnded",
+    "UpdateVideoTime", "UpdateVideoProgressSliderValue", "OnVideoHighestResolutionChanged", "OnVideoDimensionsChanged", "OnPlaybackEnded",
     "OnResumeSeekFrameRendered", "OnResumeSeekFailed", "OnTrackedFlatFrame", "OnTrackedUnityFrame", "OnTrackedPlaybackError",
     "OnNativeDepthStateChanged",
     "OnSecondaryTrackReady", "OnSecondaryTrackFailed", "OnTrackSwitchCommitted", "OnVideoHighestBitrateChanged",
@@ -296,7 +296,7 @@ def check_manifest(apk, debug, expected_code=None, expected_name=None):
     for lib_name in ("libOpenCL.so", "libvndksupport.so"):
         require(native_libs.get(lib_name) == "false",
                 f"AndroidManifest missing optional <uses-native-library android:name='{lib_name}' android:required='false'/> for API 31+ LiteRT OpenCL")
-    return name, label, app, code, version_name
+    return name, label, app, permissions, code, version_name
 
 
 def dex_classes(dex):
@@ -657,7 +657,7 @@ def audit(path, debug, expected_code=None, expected_name=None):
     with ZipFile(path) as apk:
         names = set(apk.namelist())
         require(len(names) == len(apk.infolist()), "duplicate ZIP member")
-        activity, label, app, code, version_name = check_manifest(apk, debug, expected_code, expected_name)
+        activity, label, app, permissions, code, version_name = check_manifest(apk, debug, expected_code, expected_name)
         bridge = ABI + "libvulkansurface.so"
         expected = {bridge, SHADER, NOTICES, UNITY + "level0", UNITY + "globalgamemanagers", UNITY + "globalgamemanagers.assets",
                     UNITY + "RuntimeInitializeOnLoads.json", UNITY + "Managed/Metadata/global-metadata.dat"}
@@ -770,18 +770,27 @@ def audit(path, debug, expected_code=None, expected_name=None):
             require("UpdateDouyin" not in methods.get("ABPlayer.CatalogHomeView", set()), "Legacy webpage texture loop still present")
         require(required <= classes, "missing DEX class definitions: " + str(sorted(required - classes)))
         require((JAVA_NAMESPACE + ".OutputProbe" in classes) == debug, "Java output probe build type mismatch")
-        recorder = {JAVA_NAMESPACE + ".debugrec." + n for n in ("ScreenRecorder", "ScreenRecordActivity", "ScreenRecordService")}
+        recorder = {JAVA_NAMESPACE + ".debugrec." + n for n in ("ScreenRecorder", "ScreenRecordActivity", "ScreenRecordService", "VrApiLogcatCollector")}
         declared = {n.get(ANDROID + "name") for n in [*app.findall("activity"), *app.findall("service")]}
-        components = recorder - {JAVA_NAMESPACE + ".debugrec.ScreenRecorder"}
-        require((not recorder & classes and not components & declared) or
-                (recorder <= classes and components <= declared), "incomplete FieldDebug DEX or manifest")
+        components = {JAVA_NAMESPACE + ".debugrec." + n for n in ("ScreenRecordActivity", "ScreenRecordService")}
+        debugrec_classes = {c for c in classes if c.startswith(JAVA_NAMESPACE + ".debugrec.")}
+        has_media_proj_perm = "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" in permissions
+        managed_field_debug = any(m.startswith("ABPlayer.FieldDebug.") for m in methods)
+        field_debug_complete = (
+            recorder <= classes and components <= declared and has_media_proj_perm and managed_field_debug
+        )
+        field_debug_absent = (
+            not debugrec_classes and not (components & declared) and not has_media_proj_perm and not managed_field_debug
+        )
+        require(field_debug_absent or field_debug_complete,
+                "incomplete or partially leaked FieldDebug payload (DEX, manifest, permission, or managed metadata)")
         return dict(build="Debug" if debug else "Release", package=PACKAGE, versionCode=code,
                     versionName=version_name, label=label, activity=activity,
                     pairingScheme=PAIRING_SCHEME, dexFiles=dex_count, dexClasses=len(classes), coreClasses=sorted(CORE), jni=JNI,
                     requiredElfExports=len(required_exports), managedCallbacks=len(PLAYER_CALLBACKS),
                     requiredPlayerMethods=len(PLAYER_METHODS), startupScene=startup_scene, composition=composition,
                     startupBindings=startup_bindings,
-                    preloadedPlugin="libvulkansurface", thirdPartyNotices=NOTICES, fieldDebug=recorder <= classes,
+                    preloadedPlugin="libvulkansurface", thirdPartyNotices=NOTICES, fieldDebug=field_debug_complete,
                     depthLibs=list(DEPTH_LIBS), depthEngineExports=len(DEPTH_ENGINE_EXPORTS),
                     depthModels=list(DEPTH_MODELS),
                     debugProbe=debug, devDefaultAddresses=sorted(allowed_dev_addrs),

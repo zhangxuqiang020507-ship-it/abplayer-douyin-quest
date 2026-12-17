@@ -32,13 +32,19 @@ Shader "Obsidian Lake/Night Sky"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
                 float3 d = normalize(i.view);
                 float pixel = length(fwidth(d));
-                float el = asin(clamp(d.y, -1, 1));
-                float aa = max(fwidth(el), 1e-4);
-                // A slight blur hides the slab steps of the aurora; ridges stay sharp below.
-                half3 sky = tex2Dlod(_LakeSkyTex, float4(LakeSkyUV(d), 0, 0.8)).rgb;
-                sky += LakeStars(mul((float3x3)_LakeCelestial, d), pixel, _LakeTime) * smoothstep(0.0, 0.12, d.y);
-                float ridge = LakeRidge(atan2(d.x, d.z));
-                half mountain = 1 - smoothstep(ridge - aa, ridge + aa, el);
+                float dyWidth = fwidth(d.y);
+                // Slight blur hides the slab steps of the 512x128 aurora; ridges stay analytic below.
+                half3 sky = tex2Dlod(_LakeSkyTex, float4(LakeSkyUV(d), 0, 0.25)).rgb;
+                if (d.y > 0.0)
+                    sky += LakeStars(mul((float3x3)_LakeCelestial, d), pixel, _LakeTime) * smoothstep(0.0, 0.12, d.y);
+                half mountain = 0;
+                if (d.y < 0.12)
+                {
+                    float el = asin(clamp(d.y, -1, 1));
+                    float aa = max(dyWidth, 1e-4);
+                    float ridge = LakeRidge(atan2(d.x, d.z));
+                    mountain = 1 - smoothstep(ridge - aa, ridge + aa, el);
+                }
                 return half4(lerp(sky, LakeMountainColor(), mountain), 1);
             }
             ENDCG

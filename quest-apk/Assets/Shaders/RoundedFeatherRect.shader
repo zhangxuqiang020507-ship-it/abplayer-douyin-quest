@@ -12,6 +12,7 @@ Shader "ABPlayer/UI/RoundedFeatherRect"
         _UVRectY ("UV Rect Y", Float) = 0
         _UVRectW ("UV Rect W", Float) = 1
         _UVRectH ("UV Rect H", Float) = 1
+        _UseUV1Rect ("Use UV1 Rect Shape", Float) = 0
         _StencilComp ("Stencil Comparison", Float) = 8
         _Stencil ("Stencil ID", Float) = 0
         _StencilOp ("Stencil Operation", Float) = 0
@@ -60,18 +61,21 @@ Shader "ABPlayer/UI/RoundedFeatherRect"
 
             struct appdata_t
             {
-                float4 vertex   : POSITION;
-                float4 color    : COLOR;
-                float2 texcoord : TEXCOORD0;
+                float4 vertex    : POSITION;
+                float4 color     : COLOR;
+                float2 texcoord  : TEXCOORD0;
+                float2 texcoord1 : TEXCOORD1;
+                float2 texcoord2 : TEXCOORD2;
                 UNITY_VERTEX_INPUT_INSTANCE_ID
             };
 
             struct v2f
             {
-                float4 vertex   : SV_POSITION;
-                fixed4 color    : COLOR;
-                float2 texcoord : TEXCOORD0;
+                float4 vertex        : SV_POSITION;
+                fixed4 color         : COLOR;
+                float2 texcoord      : TEXCOORD0;
                 float4 worldPosition : TEXCOORD1;
+                float4 rectShape     : TEXCOORD2;
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
@@ -87,6 +91,7 @@ Shader "ABPlayer/UI/RoundedFeatherRect"
             float _UVRectY;
             float _UVRectW;
             float _UVRectH;
+            float _UseUV1Rect;
 
             v2f vert(appdata_t v)
             {
@@ -96,6 +101,7 @@ Shader "ABPlayer/UI/RoundedFeatherRect"
                 OUT.worldPosition = v.vertex;
                 OUT.vertex = UnityObjectToClipPos(OUT.worldPosition);
                 OUT.texcoord = v.texcoord;
+                OUT.rectShape = float4(v.texcoord1, v.texcoord2);
                 OUT.color = v.color * _Color;
                 return OUT;
             }
@@ -105,9 +111,13 @@ Shader "ABPlayer/UI/RoundedFeatherRect"
                 float2 uv = float2(_UVRectX, _UVRectY) + IN.texcoord * float2(_UVRectW, _UVRectH);
                 half4 color = (tex2D(_MainTex, uv) + _TextureSampleAdd) * IN.color;
 
-                float2 halfSize = max(float2(_HalfWidth, _HalfHeight), float2(1.0, 1.0));
+                // When AutoRawImageCropper writes uncropped quad UV (TEXCOORD1) and live half-size (TEXCOORD2),
+                // evaluate the rounded-rect SDF against those so RawImage.uvRect cropping never clips corners square.
+                bool hasRectShape = _UseUV1Rect > 0.5 && IN.rectShape.z > 0.5 && IN.rectShape.w > 0.5;
+                float2 halfSize = hasRectShape ? IN.rectShape.zw : max(float2(_HalfWidth, _HalfHeight), float2(1.0, 1.0));
+                float2 shapeUv = hasRectShape ? IN.rectShape.xy : IN.texcoord;
                 float r = min(_Radius, min(halfSize.x, halfSize.y));
-                float2 p = (IN.texcoord - 0.5) * (halfSize * 2.0);
+                float2 p = (shapeUv - 0.5) * (halfSize * 2.0);
                 float2 q = abs(p) - (halfSize - r);
                 float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
                 float f = max(max(_Feather, 0.5), fwidth(d));

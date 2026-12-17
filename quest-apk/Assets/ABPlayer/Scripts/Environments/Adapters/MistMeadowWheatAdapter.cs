@@ -14,6 +14,8 @@ namespace ABPlayer
         static readonly int ArrivalId = Shader.PropertyToID("_WheatArrival");
         bool linkEnabled = true;
 
+        public override float MinimumEyeHeight => 1.58f;
+
         public override void OnEnvironmentEnter(in EnvironmentEnterContext context)
         {
             controller = GetComponentInChildren<WheatMeadowController>(true);

@@ -202,6 +202,7 @@ final class NativeDepthPipeline {
     private int inFlightSlot = -1;
     private long inFlightSeq = -1L;
     private long inFlightSubmittedNs;
+    private long lastInferKickNs;
 
     // 2-slot GLES 3.0 PBO readback ring + 1x1 non-blocking cut-guard PBO
     private final int[] pboIds = new int[PBO_COUNT];
@@ -659,16 +660,25 @@ final class NativeDepthPipeline {
     }
     boolean isReady() { return enabled && !exiting && hasValidDepth; }
     boolean isPboPending() { return pboPending; }
+    private boolean hasPendingThrottledRgb() {
+        return enabled && !exiting && engineState == STATE_READY && !pboPending && inFlightSlot < 0
+            && currRgbSlot >= 0 && (!hasValidDepth || rgbSmallSeq[currRgbSlot] != lastSubmittedSeq);
+    }
     boolean needsPump() {
         if (!enabled && !exiting) return false;
         if (pboPending) return true;
         if (exiting) return depthMix > 0.001f;
         if (engineState == STATE_INITIALIZING) return true;
         if (!hasValidDepth || inFlightSlot >= 0) return true;
+        if (hasPendingThrottledRgb()) return true;
         return Math.abs(depthMix - targetDepthMix) > 0.002f;
     }
     long recommendedPumpDelayMs() {
         if (pboPending) return 2L;
+        if (hasPendingThrottledRgb()) {
+            long remMs = (MIN_CPU_INFER_INTERVAL_NS - (System.nanoTime() - lastInferKickNs) + 999_999L) / 1_000_000L;
+            return Math.max(2L, Math.min(40L, remMs));
+        }
         if (exiting || Math.abs(depthMix - targetDepthMix) > 0.002f) return 16L;
         if (wakeupRegistered) {
             if (engineState == STATE_INITIALIZING) return 50L;
@@ -1278,6 +1288,7 @@ final class NativeDepthPipeline {
         cancelPendingPbo();
         inFlightSlot = -1;
         inFlightSeq = -1L;
+        lastInferKickNs = 0L;
         lastSubmittedSeq = -1L;
         lastCapturedSeq = -1L;
         currentDisplayIdx = -1;
@@ -1357,6 +1368,10 @@ final class NativeDepthPipeline {
         glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     }
 
+    // 38 ms kick-to-kick floor (~26.3 Hz): guarantees 1:1 on 24 fps (41.7 ms) and 25 fps (40.0 ms)
+    // without PBO drain latency drift, while keeping 60 fps CPU worker off 100% back-to-back spin.
+    private static final long MIN_CPU_INFER_INTERVAL_NS = 38_000_000L;
+
     private void maybeKickReadback(VideoOutput.Input input, long nowNs) {
         if (engineHandle == 0L || engineState != STATE_READY) return;
         if (currRgbSlot < 0 || pboPending) return;
@@ -1368,6 +1383,8 @@ final class NativeDepthPipeline {
 
         long seq = rgbSmallSeq[currRgbSlot];
         if (hasValidDepth && seq == lastSubmittedSeq) return;
+        if (hasValidDepth && lastInferKickNs > 0L &&
+            (nowNs - lastInferKickNs) < MIN_CPU_INFER_INTERVAL_NS) return;
 
         if (isEs3) {
             int idx = pboNextIdx;
@@ -1407,6 +1424,7 @@ final class NativeDepthPipeline {
                 inFlightSlot = currRgbSlot;
                 inFlightSeq = seq;
                 inFlightSubmittedNs = nowNs;
+                lastInferKickNs = nowNs;
                 lastSubmittedSeq = seq;
             }
         }
@@ -1442,6 +1460,7 @@ final class NativeDepthPipeline {
                     inFlightSlot = slot;
                     inFlightSeq = pboFrameSeq;
                     inFlightSubmittedNs = nowNs;
+                    lastInferKickNs = pboIssuedNs;
                     lastSubmittedSeq = pboFrameSeq;
                 }
             }
@@ -1879,6 +1898,7 @@ final class NativeDepthPipeline {
         depthRefSlot = -1;
         inFlightSlot = -1;
         inFlightSeq = -1L;
+        lastInferKickNs = 0L;
         lastCapturedSeq = -1L;
         lastSubmittedSeq = -1L;
         for (int i = 0; i < RGB_SLOTS; i++) {

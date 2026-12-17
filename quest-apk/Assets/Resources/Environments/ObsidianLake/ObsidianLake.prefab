@@ -52,7 +52,7 @@ MonoBehaviour:
   filmTint: 0.3
   auroraTurn: 6
   starTurn: 2
-  refreshRate: 30
+  refreshRate: 12
 --- !u!114 &3388253345387128408
 MonoBehaviour:
   m_ObjectHideFlags: 0

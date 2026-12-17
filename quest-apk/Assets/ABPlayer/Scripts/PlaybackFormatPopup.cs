@@ -516,6 +516,8 @@ namespace ABPlayer
             bool warming = manager.IsOnDevice3DWarming;
             if (manager.SetOnDevice3DEnabled(turningOn))
                 feedbackSink?.Invoke(turningOn ? "正在开启端侧 3D · 点击取消" : warming ? "已取消端侧 3D" : "已关闭端侧 3D，切回 2D");
+            else if (turningOn && manager.IsOnDevice3DBlockedByResolution)
+                feedbackSink?.Invoke(manager.ExplainDepthUnavailableReason());
             RefreshVisuals();
         }
 
@@ -810,7 +812,9 @@ namespace ABPlayer
                 onDevice3DButton.interactable = onDeviceActive || (manager && manager.CanUseOnDevice3DForCurrentFeed);
                 Box((RectTransform)onDevice3DButton.transform, ControlX, 1f, showRtxButton ? 258f : ControlWidth, 40f);
                 var devTxt = onDevice3DButton.GetComponentInChildren<TMP_Text>(true);
-                if (devTxt) devTxt.text = onDeviceActive ? "端侧 3D · 播放中" : "端侧 3D · 离线可用";
+                if (devTxt) devTxt.text = onDeviceActive ? "端侧 3D · 播放中"
+                    : (manager && manager.IsOnDevice3DBlockedByResolution) ? "8K 暂不支持端侧 3D"
+                    : "端侧 3D · 离线可用";
             }
             if (pcRtx3DButton)
             {

@@ -49,6 +49,9 @@ namespace ABPlayer
         Coroutine shotLookup;
         float nextPreviewAt, previewRequestedAt, lastPointerMoveAt, lastStaleAbortAt = -10f;
         long previewMs = -1, loadedPreviewMs = -1, lastScrubMs = -1;
+        bool wasSliderHidden;
+        float smoothedProgress;
+        bool hasSmoothedProgress;
         internal bool ShowingScrubPreview => scrubPreview && scrubPreview.enabled && scrubPreview.texture;
 
         internal void BindToolbarClocks(TMP_Text elapsed, TMP_Text duration)
@@ -76,15 +79,75 @@ namespace ABPlayer
             hit.size = new Vector3(hit.transform.InverseTransformVector(span).magnitude,hit.size.y,hit.size.z);
         }
 
+        bool IsSliderVisuallyHidden()
+        {
+            if (isDraggingSlider || hoveringOnVideoProgressSlider) return false;
+            if (videoProgressSliderCanvasGroup && videoProgressSliderCanvasGroup.alpha <= 0.001f) return true;
+            var topBar = ResolveTopBar();
+            return topBar && topBar.topbarCanvasGroup && topBar.topbarCanvasGroup.alpha <= 0.001f;
+        }
+
         void Update()
         {
             if (isDraggingSlider)
             {
                 if (!_vulkanPlugin || dragTrack != _vulkanPlugin.CurrentTrackId) CancelSliderInteraction();
                 else if (previewSource != default) UpdateScrubPreview();
+                if (videoProgressSlider)
+                {
+                    smoothedProgress = videoProgressSlider.value;
+                    hasSmoothedProgress = true;
+                }
+                return;
             }
-            if (!isDraggingSlider && videoProgressSlider && Mathf.Abs(videoProgressSlider.value - targetProgress) > .00001f)
-                videoProgressSlider.SetValueWithoutNotify(Mathf.SmoothDamp(videoProgressSlider.value, targetProgress, ref smoothVelocity, .2f));
+            if (videoProgressSlider)
+            {
+                bool hidden = IsSliderVisuallyHidden();
+                if (hidden)
+                {
+                    // Skip 90Hz UGUI layout/mesh rebuilds while the bar is hidden; snap cleanly once visible.
+                    wasSliderHidden = true;
+                    smoothVelocity = 0f;
+                    return;
+                }
+                if (wasSliderHidden)
+                {
+                    wasSliderHidden = false;
+                    smoothVelocity = 0f;
+                    smoothedProgress = targetProgress;
+                    hasSmoothedProgress = true;
+                    if (Mathf.Abs(videoProgressSlider.value - targetProgress) > 0.00001f)
+                        videoProgressSlider.SetValueWithoutNotify(targetProgress);
+                    return;
+                }
+                if (!hasSmoothedProgress)
+                {
+                    smoothedProgress = videoProgressSlider.value;
+                    hasSmoothedProgress = true;
+                }
+                float diffToTarget = Mathf.Abs(smoothedProgress - targetProgress);
+                if (diffToTarget > 0.00001f)
+                {
+                    if (diffToTarget <= 0.0005f)
+                    {
+                        smoothedProgress = targetProgress;
+                        smoothVelocity = 0f;
+                    }
+                    else
+                    {
+                        smoothedProgress = Mathf.SmoothDamp(smoothedProgress, targetProgress, ref smoothVelocity, .2f);
+                        if (Mathf.Abs(smoothedProgress - targetProgress) <= 0.0005f)
+                        {
+                            smoothedProgress = targetProgress;
+                            smoothVelocity = 0f;
+                        }
+                    }
+                }
+                float shownDiff = Mathf.Abs(smoothedProgress - videoProgressSlider.value);
+                bool hitFinal = Mathf.Abs(smoothedProgress - targetProgress) <= 0.00001f && shownDiff > 0.00001f;
+                if (shownDiff >= 0.0006f || hitFinal)
+                    videoProgressSlider.SetValueWithoutNotify(smoothedProgress);
+            }
         }
 
         void UpdateScrubPreview()
@@ -227,16 +290,29 @@ namespace ABPlayer
             static void Alpha(Image image, float a)
             {
                 if (!image) return;
-                var c = image.color; c.a = a; image.color = c;
+                var c = image.color;
+                if (Mathf.Abs(c.a - a) <= 1e-4f) return;
+                c.a = a;
+                image.color = c;
             }
             Alpha(FillImage, hovered ? 1f : .9f);
             Alpha(BackgroundImage, hovered ? .72f : .55f);
             bool canSeek = _vulkanPlugin == null || _vulkanPlugin.CanSeek;
-            if (handle) handle.SetActive(canSeek && (hovered || isDraggingSlider));
+            bool showHandle = canSeek && (hovered || isDraggingSlider);
+            if (handle && handle.activeSelf != showHandle) handle.SetActive(showHandle);
             if (playbackTimeCanvasGroup && !elapsedClock)
             {
                 float from = playbackTimeCanvasGroup.alpha;
-                timeFade.Play(this, duration, t => playbackTimeCanvasGroup.alpha = Mathf.Lerp(from, hovered ? 1f : 0f, t));
+                float target = hovered ? 1f : 0f;
+                if (Mathf.Abs(from - target) <= 1e-4f)
+                {
+                    timeFade.Stop(this);
+                    playbackTimeCanvasGroup.alpha = target;
+                }
+                else
+                {
+                    timeFade.Play(this, duration, t => playbackTimeCanvasGroup.alpha = Mathf.Lerp(from, target, t));
+                }
             }
         }
 
@@ -276,6 +352,9 @@ namespace ABPlayer
         private void OnDisable()
         {
             hoveringOnVideoProgressSlider = false;
+            wasSliderHidden = false;
+            hasSmoothedProgress = false;
+            smoothVelocity = 0f;
             CancelSliderInteraction();
             SetHoverVisual(false, 0f);
         }
@@ -368,6 +447,9 @@ namespace ABPlayer
                     videoProgressSlider.SetValueWithoutNotify(val);
                 }
                 targetProgress = val;
+                smoothedProgress = val;
+                hasSmoothedProgress = true;
+                smoothVelocity = 0f;
                 if (_vulkanPlugin != null)
                 {
                     _vulkanPlugin.SeekToPosition(targetProgress);
@@ -432,7 +514,13 @@ namespace ABPlayer
         {
             if (isDraggingSlider) return;
             targetProgress = Mathf.Clamp01(normalizedProgress);
-            if (targetProgress == 0f && videoProgressSlider) { smoothVelocity = 0; videoProgressSlider.SetValueWithoutNotify(0); }
+            if (targetProgress == 0f && videoProgressSlider)
+            {
+                smoothVelocity = 0;
+                smoothedProgress = 0f;
+                hasSmoothedProgress = true;
+                videoProgressSlider.SetValueWithoutNotify(0);
+            }
         }
 
         public void UpdateTimeDisplay(long currentMs, long durationMs)
@@ -446,15 +534,18 @@ namespace ABPlayer
 
         void DisplayTime(long currentMs)
         {
+            string curText = FormatTimeMs(currentMs);
             if (elapsedClock)
             {
-                elapsedClock.text = FormatTimeMs(currentMs);
-                durationClock.text = totalDurationOfCurrentVideo > 0 ? FormatTimeMs(totalDurationOfCurrentVideo) : "–:––";
+                if (elapsedClock.text != curText) elapsedClock.text = curText;
+                string durText = totalDurationOfCurrentVideo > 0 ? FormatTimeMs(totalDurationOfCurrentVideo) : "–:––";
+                if (durationClock && durationClock.text != durText) durationClock.text = durText;
                 return;
             }
             if (playbackTime != null)
             {
-                playbackTime.text = $"{FormatTimeMs(currentMs)} / {FormatTimeMs(totalDurationOfCurrentVideo)}";
+                string combined = $"{curText} / {FormatTimeMs(totalDurationOfCurrentVideo)}";
+                if (playbackTime.text != combined) playbackTime.text = combined;
             }
         }
 

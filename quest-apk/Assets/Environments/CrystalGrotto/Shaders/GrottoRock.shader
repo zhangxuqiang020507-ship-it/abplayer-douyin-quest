@@ -99,8 +99,12 @@ Shader "Crystal Grotto/Rock"
                 half3 c = albedo * light * i.baked.a;
 
                 // Glowing moss lives in the cracks along the shore and on the lower walls.
-                half moss = i.tag.y * smoothstep(0.62h, 0.95h, s.a) * (0.3h + s.r * 0.7h) * _MossAmount;
-                c += GrottoTint(_MossColor.rgb) * (moss * GrottoGlowLevel(s.g * 3.0, i.world) * 0.1h);
+                if (i.tag.y > 0.001h)
+                {
+                    half moss = i.tag.y * smoothstep(0.62h, 0.95h, s.a) * (0.3h + s.r * 0.7h) * _MossAmount;
+                    if (moss > 0.001h)
+                        c += GrottoTint(_MossColor.rgb) * (moss * GrottoGlowLevel(s.g * 3.0, i.world) * 0.1h);
+                }
                 return GrottoOutput(GrottoFog(c, i.world, dist));
             }            ENDCG
         }

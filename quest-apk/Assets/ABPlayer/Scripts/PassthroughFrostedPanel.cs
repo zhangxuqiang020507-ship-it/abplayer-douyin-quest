@@ -100,12 +100,12 @@ namespace ABPlayer
         MyVulkanSurfacePlugin.VideoProjection lastPanelPanoProjection;
         bool originalEnabled;
         const float BlurIntervalSeconds = 0.22f;
-        const float SettleBlurIntervalSeconds = 0.09f;
+        const float SettleBlurIntervalSeconds = 0.16f;
         const float PanoBlurIntervalSeconds = 0.06f;
         const float CameraBlurResolutionScale = 0.5f;
-        const float HeadAngularMotionThresholdDegPerSec = 16f;
-        const float HeadLinearMotionThresholdMetersPerSec = 0.10f;
-        const float HeadMotionCooldownSeconds = 0.08f;
+        const float HeadAngularMotionThresholdDegPerSec = 10f;
+        const float HeadLinearMotionThresholdMetersPerSec = 0.07f;
+        const float HeadMotionCooldownSeconds = 0.30f;
         const float CameraHistoryBlendWeight = 0.28f;
         const int WindowHistoryWidth = 256;
         const int WindowHistoryHeight = 144;
@@ -118,10 +118,20 @@ namespace ABPlayer
         public bool IsSamplingPanoBackground => valid && sourceMode == SourcePano;
         public bool IsSamplingEnvironmentBackground => valid && sourceMode == SourceEnvironment;
 
+        internal static event System.Action HeadMotionStopped;
+
         internal static bool IsHeadMovingNow()
         {
             UpdateHeadMotionState();
             return headMoving;
+        }
+
+        static void SetHeadMoving(bool next)
+        {
+            bool wasMoving = headMoving;
+            headMoving = next;
+            if (wasMoving && !next)
+                HeadMotionStopped?.Invoke();
         }
 
         void OnEnable()
@@ -183,8 +193,8 @@ namespace ABPlayer
             if (resetHeadMotion)
             {
                 hasLastHeadPose = false;
-                headMoving = false;
                 headMotionSuppressUntil = 0f;
+                SetHeadMoving(false);
             }
             if (markFramesStale && sharedEyes != 0) cameraFramesStale = true;
         }
@@ -274,8 +284,8 @@ namespace ABPlayer
             headMotionFrame = -1;
             hasLastHeadPose = false;
             headMotionSuppressUntil = 0f;
-            headMoving = false;
             settleUpdatesRemaining = 0;
+            SetHeadMoving(false);
         }
 
         static void ReleaseSharedPanoBlur()
@@ -423,7 +433,7 @@ namespace ABPlayer
                 trackedHeadCamera = Camera.main;
             if (!trackedHeadCamera)
             {
-                headMoving = false;
+                SetHeadMoving(false);
                 return;
             }
 
@@ -437,7 +447,7 @@ namespace ABPlayer
                 lastHeadRot = rot;
                 lastHeadSampleTime = now;
                 hasLastHeadPose = true;
-                headMoving = false;
+                SetHeadMoving(false);
                 return;
             }
 
@@ -449,8 +459,8 @@ namespace ABPlayer
                 lastHeadPos = pos;
                 lastHeadRot = rot;
                 lastHeadSampleTime = now;
-                headMoving = false;
                 headMotionSuppressUntil = 0f;
+                SetHeadMoving(false);
                 return;
             }
 
@@ -464,8 +474,8 @@ namespace ABPlayer
             if (angSpeed > HeadAngularMotionThresholdDegPerSec || linSpeed > HeadLinearMotionThresholdMetersPerSec)
             {
                 headMotionSuppressUntil = now + HeadMotionCooldownSeconds;
-                headMoving = true;
-                settleUpdatesRemaining = 4;
+                SetHeadMoving(true);
+                settleUpdatesRemaining = 2;
                 if (sharedEyes != 0 && !cameraFramesStale)
                 {
                     pendingRefreshMask = 0;
@@ -475,9 +485,10 @@ namespace ABPlayer
             }
             else
             {
-                headMoving = now < headMotionSuppressUntil;
-                if (wasMoving && !headMoving)
+                bool stillMoving = now < headMotionSuppressUntil;
+                if (wasMoving && !stillMoving)
                     nextSharedBlurAt = Mathf.Min(nextSharedBlurAt, now);
+                SetHeadMoving(stillMoving);
             }
         }
 
@@ -677,6 +688,7 @@ namespace ABPlayer
                 if (valid) ReleaseBuffers();
                 return;
             }
+            capture.MarkCameraNeeded();
             SyncCameraAvailability(capture);
             var profile = UIThemeManager.CurrentProfile;
             int divisor = Mathf.Clamp(profile ? profile.downsampleDivisor : 5, 1, 10);

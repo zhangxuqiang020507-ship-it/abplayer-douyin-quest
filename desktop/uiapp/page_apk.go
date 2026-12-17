@@ -169,7 +169,9 @@ func (a *App) renderApkSection(c *ui.Context, pal Palette) {
 
 		if busy || prog > 0 {
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(12).Children(func() {
-				drawDualLinearBar(c, "apk-prog-bar", pal, 0, float32(prog), busy, 6, pal.Accent)
+				ui.Column(c).Grow(1).Children(func() {
+					drawDualLinearBar(c, "apk-prog-bar", pal, 0, float32(prog), busy, 6, pal.Accent)
+				})
 				ui.Text(c, fmt.Sprintf("%.0f%%", clamp01(float32(prog))*100)).FontSize(12).FontWeight(600).TextColor(pal.Accent).SingleLine()
 			})
 		}

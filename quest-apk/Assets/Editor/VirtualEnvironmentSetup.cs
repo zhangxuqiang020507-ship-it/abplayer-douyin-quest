@@ -70,34 +70,7 @@ namespace ABPlayer.Editor
                     if (lake) lake.Render(22f);
                 });
 
-            Sprite wheatThumb = RenderEnvironmentThumbnail(
-                MistMeadowWheatPrefabPath,
-                ThumbnailsFolder + "/mist-meadow-wheat.png",
-                new Vector3(0f, 1.6f, 0f),
-                Quaternion.Euler(6f, 22f, 0f),
-                new Color(0.32f, 0.52f, 0.66f, 1f),
-                inst =>
-                {
-                    var wheat = inst.GetComponentInChildren<MistMeadowWheat.WheatMeadowController>(true);
-                    if (wheat)
-                    {
-                        wheat.ResetRuntimeAtmosphere();
-                        wheat.SetManualTime(6f);
-                        wheat.ApplyGlobals();
-                    }
-                });
-
-            Sprite meadowThumb = RenderEnvironmentThumbnail(
-                MistMeadowPrefabPath,
-                ThumbnailsFolder + "/mist-meadow.png",
-                new Vector3(0f, 1.55f, 0f),
-                Quaternion.Euler(8f, 18f, 0f),
-                new Color(0.45f, 0.52f, 0.54f, 1f),
-                inst =>
-                {
-                    var fog = inst.GetComponentInChildren<MistMeadow.MeadowFogSettings>(true);
-                    if (fog) fog.ResetRuntimeAtmosphere();
-                });
+            var (wheatThumb, meadowThumb) = RenderMeadows();
 
             var passthrough = UpsertDescriptor(DescriptorsFolder + "/passthrough.asset", d =>
             {
@@ -289,6 +262,39 @@ namespace ABPlayer.Editor
             return asset;
         }
 
+        internal static (Sprite, Sprite) RenderMeadows()
+        {
+            Sprite wheatThumb = RenderEnvironmentThumbnail(
+                MistMeadowWheatPrefabPath,
+                ThumbnailsFolder + "/mist-meadow-wheat.png",
+                new Vector3(0f, 1.6f, 0f),
+                Quaternion.Euler(6f, 22f, 0f),
+                new Color(0.32f, 0.52f, 0.66f, 1f),
+                inst =>
+                {
+                    var wheat = inst.GetComponentInChildren<MistMeadowWheat.WheatMeadowController>(true);
+                    if (wheat)
+                    {
+                        wheat.ResetRuntimeAtmosphere();
+                        wheat.SetManualTime(6f);
+                        wheat.ApplyGlobals();
+                    }
+                });
+
+            Sprite meadowThumb = RenderEnvironmentThumbnail(
+                MistMeadowPrefabPath,
+                ThumbnailsFolder + "/mist-meadow.png",
+                new Vector3(0f, 1.55f, 0f),
+                Quaternion.Euler(8f, 18f, 0f),
+                new Color(0.45f, 0.52f, 0.54f, 1f),
+                inst =>
+                {
+                    var fog = inst.GetComponentInChildren<MistMeadow.MeadowFogSettings>(true);
+                    if (fog) fog.ResetRuntimeAtmosphere();
+                });
+            return (wheatThumb, meadowThumb);
+        }
+
         static Sprite RenderEnvironmentThumbnail(
             string prefabPath,
             string pngAssetPath,
@@ -300,8 +306,9 @@ namespace ABPlayer.Editor
             var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(prefabPath);
             if (!prefab) return null;
 
-            const int w = 320;
-            const int h = 140;
+            int scale = prefabPath == MistMeadowPrefabPath || prefabPath == MistMeadowWheatPrefabPath ? 3 : 1;
+            int w = 320 * scale;
+            int h = 140 * scale;
             const int tempLayer = VirtualEnvironmentManager.EnvironmentRenderLayer;
 
             var previewScene = UnityEditor.SceneManagement.EditorSceneManager.NewPreviewScene();

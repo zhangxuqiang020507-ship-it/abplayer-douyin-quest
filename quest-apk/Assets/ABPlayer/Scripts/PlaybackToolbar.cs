@@ -1034,7 +1034,7 @@ namespace ABPlayer
             if (depthHover) depthHover.SetSelected(stereo && manager.OrdinaryFlat);
 
             int stateKey = (switching ? 4 : converting ? 2 : stereo ? 1 : 0) * 2 + (canChange ? 1 : 0);
-            bool reservedPlaceholder = !canChange && !converting && !switching && !state.CanUsePc;
+            bool reservedPlaceholder = !canChange && !converting && !switching && (!state.CanUsePc || manager.IsOnDevice3DBlockedByResolution);
             if (reservedPlaceholder) stateKey |= 32;
             if (depthRing && depthRingMat)
             {
@@ -1109,7 +1109,7 @@ namespace ABPlayer
 
             if (upgradePcButton && state.ShowUpgradePc)
             {
-                bool interactable = state.CanChange && state.CanUsePc;
+                bool interactable = state.CanUpgradePc;
                 if (upgradePcButton.interactable != interactable) upgradePcButton.interactable = interactable;
                 if (upgradePcLabel && lastUpgradeText != state.UpgradePcLabel)
                 {
@@ -1199,11 +1199,14 @@ namespace ABPlayer
             }
             if (hoveredTool == "depth")
             {
+                if (manager.IsOnDevice3DBlockedByResolution && !state.Stereo && !state.Switching && !state.Warming)
+                    return "8K 暂不支持端侧 3D";
                 if (!state.CanChange && !state.Converting && !state.Switching && !state.CanUsePc)
                     return manager.ExplainDepthUnavailableReason();
                 return state.Label switch
                 {
                     "端侧 3D" => "开启端侧 3D",
+                    "8K 暂不支持 3D" => "8K 暂不支持端侧 3D",
                     "取消开启" => "取消端侧 3D",
                     "切回 2D" => manager.IsOnDevice3DActive ? "关闭端侧 3D" : manager.IsPcRealtimePlayback ? "关电脑实时 3D" : "关闭缓存 3D",
                     "切换中" => "切换中…",

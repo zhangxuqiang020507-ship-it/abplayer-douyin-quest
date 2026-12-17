@@ -8,15 +8,13 @@ namespace ABPlayer
     public class ResolutionManager : UnityEngine.MonoBehaviour
     {
         private const float TargetRefreshHz = 90f;
-        private const float VenueMaxScale = 1.12f;
         private IDisposable _viewSub;
         private Coroutine displaySetup;
         private Camera eye;
         private float playbackNearClip;
         private bool panelMode;
-        private OVRManager venueResolution;
-        private float priorMin, priorMax;
         private OVRManager.FoveatedRenderingLevel priorFoveation;
+        private bool priorDynamicFoveation;
         private bool hasPriorFoveation;
         private bool started;
 
@@ -37,11 +35,11 @@ namespace ABPlayer
             FixedVenueAdapter.SeatChanged -= ApplyResolution;
             _viewSub?.Dispose();
             _viewSub = null;
-            RestoreResolution();
             if (eye && playbackNearClip > 0f) eye.nearClipPlane = playbackNearClip;
             if (hasPriorFoveation && Application.platform == RuntimePlatform.Android && OVRManager.display != null)
             {
                 OVRManager.foveatedRenderingLevel = priorFoveation;
+                OVRManager.useDynamicFoveatedRendering = priorDynamicFoveation;
                 hasPriorFoveation = false;
             }
             OVRManager.VrFocusAcquired -= ScheduleDisplayTiming;
@@ -107,78 +105,50 @@ namespace ABPlayer
             if (Application.platform == RuntimePlatform.Android && OVRManager.display != null) ApplyFoveation();
         }
 
-        // Only the Unity eye buffers change. The video surface and its stereo rects
-        // belong to the player. Keep one allocation through fixed-to-fixed switches.
+        // Keep the OpenXR eye swapchain stable at 1.0x across browse and fixed-venue playback.
+        // Reallocating 2112x1760 <-> 2304x1972 stalls 8-12 frames while GPU load clamps viewport back to 1.0x.
         private void ApplyResolution()
         {
             if (Application.platform != RuntimePlatform.Android || !isActiveAndEnabled) return;
             var manager = OVRManager.instance;
-            bool seated = !panelMode && FixedVenueAdapter.IsSeated && manager &&
-                OVRManager.systemHeadsetType == OVRManager.SystemHeadsetType.Meta_Quest_3;
-            if (!seated)
-            {
-                if (venueResolution) RestoreResolution();
-                else if (!manager || !manager.enableDynamicResolution) ApplyGraphicsSettings(1f);
-                return;
-            }
-            if (venueResolution || manager.enableDynamicResolution) return;
-            venueResolution = manager;
-            priorMin = manager.minDynamicResolutionScale;
-            priorMax = manager.maxDynamicResolutionScale;
-            manager.minDynamicResolutionScale = 1f;
-            manager.maxDynamicResolutionScale = VenueMaxScale;
-            manager.EnableDynamicResolution(reallocateToMaxRes: true);
-            // Start at the previous pixel budget. The runtime grows the viewport
-            // as it finds GPU headroom, without reallocating on each frame.
-            SetViewport(1f / VenueMaxScale);
-            StartCoroutine(LogVenueResolution(manager));
-        }
-
-        private static void SetViewport(float scale)
-        {
-            XRSettings.renderViewportScale = scale;
-            ScalableBufferManager.ResizeBuffers(scale, scale);
-        }
-
-        private void RestoreResolution()
-        {
-            if (!venueResolution) return;
-            venueResolution.enableDynamicResolution = false;
-            venueResolution.minDynamicResolutionScale = priorMin;
-            venueResolution.maxDynamicResolutionScale = priorMax;
-            venueResolution = null;
-            SetViewport(1f);
-            ApplyGraphicsSettings(1f);
-        }
-
-        private IEnumerator LogVenueResolution(OVRManager manager)
-        {
-            yield return new WaitForSecondsRealtime(2f);
-            if (!manager || venueResolution != manager) yield break;
-            float viewport = XRSettings.renderViewportScale;
-            Debug.Log($"[ABPlayerDisplay] Fixed venue eye={XRSettings.eyeTextureWidth}x{XRSettings.eyeTextureHeight} " +
-                $"scale={XRSettings.eyeTextureResolutionScale * viewport:F3} viewport={viewport:F3} dynamic={manager.enableDynamicResolution}");
+            if (!manager || !manager.enableDynamicResolution) ApplyGraphicsSettings(1f);
         }
 
         private void OnEnvironmentChanged(VirtualEnvironmentDescriptor _) => ApplyFoveation();
 
-        // Keep Low FFR on the stereo eye buffers whenever a 3D virtual environment is active or entering;
-        // primary UI panels render on independent OVROverlay compositor quads unaffected by FFR.
+        // Keep Medium dynamic FFR on stereo eye buffers during 3D virtual environments (video screen & UI
+        // live on independent OVROverlay compositor quads unaffected by FFR), and Low dynamic FFR during
+        // passthrough video playback.
         private void ApplyFoveation()
         {
             if (Application.platform != RuntimePlatform.Android || OVRManager.display == null || !isActiveAndEnabled) return;
             if (!hasPriorFoveation)
             {
                 priorFoveation = OVRManager.foveatedRenderingLevel;
+                priorDynamicFoveation = OVRManager.useDynamicFoveatedRendering;
                 hasPriorFoveation = true;
             }
             var envMgr = VirtualEnvironmentManager.Instance;
             bool envActiveOrEntering = VirtualEnvironmentManager.IsVirtualEnvironmentSelected ||
                 (envMgr && envMgr.TargetDescriptor && !envMgr.TargetDescriptor.isPassthrough);
-            bool useFoveation = !panelMode || envActiveOrEntering;
-            OVRManager.foveatedRenderingLevel = useFoveation
-                ? OVRManager.FoveatedRenderingLevel.Low
-                : OVRManager.FoveatedRenderingLevel.Off;
+            // Keep Medium static FFR on stereo eye buffers during 3D virtual environments (video screen & UI
+            // live on independent OVROverlay compositor quads unaffected by FFR). Dynamic FFR drops to 0D
+            // between bursts and leaves zero headroom for single-frame UI redraws or 4K 3D GL preemptions.
+            if (envActiveOrEntering)
+            {
+                OVRManager.foveatedRenderingLevel = OVRManager.FoveatedRenderingLevel.Medium;
+                OVRManager.useDynamicFoveatedRendering = false;
+            }
+            else if (!panelMode)
+            {
+                OVRManager.foveatedRenderingLevel = OVRManager.FoveatedRenderingLevel.Low;
+                OVRManager.useDynamicFoveatedRendering = true;
+            }
+            else
+            {
+                OVRManager.foveatedRenderingLevel = OVRManager.FoveatedRenderingLevel.Off;
+                OVRManager.useDynamicFoveatedRendering = false;
+            }
         }
 
         public void ApplyGraphicsSettings(float eyeTextureScale)

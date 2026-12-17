@@ -1,0 +1,35 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4ffe28ed022d3fe409646de633871e09, type: 3}
+  m_Name: emberlake
+  m_EditorClassIdentifier: 
+  id: emberlake
+  displayName: "\u677E\u6E56\u591C\u706B"
+  subtitle: "\u6E56\u7554\u9732\u8425 \xB7 \u56FA\u5B9A\u94F6\u5E55"
+  isPassthrough: 0
+  usesRoomWindows: 0
+  sortOrder: 120
+  accentColor: {r: 1, g: 0.58, b: 0.27, a: 1}
+  transitionVeilColor: {r: 0.035, g: 0.055, b: 0.088, a: 1}
+  thumbnail: {fileID: 21300000, guid: f0e601bcf9e3df74eb15d4e3a9a26d30, type: 3}
+  resourcesPrefabPath: Environments/Emberlake/Emberlake
+  supportsFilmLink: 1
+  requiresFilmMirrorTexture: 0
+  filmMirrorSize: {x: 256, y: 144}
+  usesAmbientFilmTint: 1
+  glassExposure: 1
+  hasReverb: 0
+  reverbName: 
+  reverbRoomDb: -14
+  reverbDecay: 1.2
+  reverbDampHz: 5500
+  reverbSize: 1

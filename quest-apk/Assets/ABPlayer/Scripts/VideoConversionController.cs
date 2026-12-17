@@ -174,9 +174,10 @@ namespace ABPlayer
                 return net != null && !string.IsNullOrWhiteSpace(net.spatialOrigin);
             }
         }
+        public bool IsOnDevice3DBlockedByResolution => plugin && plugin.IsOnDevice3DResolutionUnsupported;
         public bool CanUseOnDevice3DForCurrentFeed =>
             OrdinaryFlat && HasCurrentFrame && !resolving && !switching &&
-            !stereoFromConvertedTrack && plugin.StereoLayout == 0;
+            !stereoFromConvertedTrack && plugin.StereoLayout == 0 && !IsOnDevice3DBlockedByResolution;
         public bool IsNativeStereoMedia => IsCurrentMediaNative && manualFormat != ManualFormat.Mono;
         public bool SetOnDevice3DEnabled(bool enabled)
         {
@@ -248,7 +249,7 @@ namespace ABPlayer
         public bool ShouldShowFormatButton => CurrentPlayingFeed != null;
         public bool ShouldShowUpgradePcButton =>
             OrdinaryFlat && CanUsePcRtx3DForCurrentFeed && !stereoFromConvertedTrack &&
-            (IsOnDevice3DActive || (Flat3DEnabled && (converting || switching || depthFailed)));
+            (IsOnDevice3DActive || IsOnDevice3DBlockedByResolution || (Flat3DEnabled && (converting || switching || depthFailed)));
         public string ExplainDepthUnavailableReason()
         {
             if (!IsFlatPlayback) return "VR180 / 360 视频不支持 2.5D";
@@ -259,6 +260,8 @@ namespace ABPlayer
                 return "正在切换画面模式，请稍候…";
             if (IsOnDevice3DWarming)
                 return "正在开启端侧 3D · 点击取消";
+            if (IsOnDevice3DBlockedByResolution)
+                return "8K 视频开销过大，暂不支持端侧实时 3D（请切至 4K 及以下）";
             if (converting)
                 return "电脑实时 3D 正在准备中，就绪后可点击切换";
             if (plugin && (plugin.Projection != MyVulkanSurfacePlugin.VideoProjection.Flat || plugin.IsPanoMode.Value))
@@ -266,7 +269,10 @@ namespace ABPlayer
             return "等待视频画面就绪…";
         }
         public bool CanChangeDepth => OrdinaryFlat && !switching && !resolving &&
-            (HasCurrentFrame || (stereoFromConvertedTrack && HasOriginal2DSource && plugin.PlaybackError != null));
+            (HasCurrentFrame || (stereoFromConvertedTrack && HasOriginal2DSource && plugin.PlaybackError != null)) &&
+            (IsOnDevice3DActive || stereo || !IsOnDevice3DBlockedByResolution);
+        public bool CanUpgradePcDepth => OrdinaryFlat && CanUsePcRtx3DForCurrentFeed && HasCurrentFrame &&
+            !switching && !resolving && !stereo;
         internal CatalogMedia ResolvePartScopedMedia(CatalogMedia media)
         {
             if (media == null) return null;
@@ -345,7 +351,7 @@ namespace ABPlayer
         // Keep this local to the refresh: a late decoder callback can change state in the same frame.
         internal readonly struct DepthToolbarState
         {
-            public readonly bool Stereo, CanChange, CanUsePc, Converting, Switching, Warming, CloseGuard;
+            public readonly bool Stereo, CanChange, CanUpgradePc, CanUsePc, Converting, Switching, Warming, CloseGuard;
             public readonly bool ShowUpgradePc, PcReady, PcBusy;
             public readonly SpatialCacheItem Live;
             public readonly string Label, UpgradePcLabel, Message;
@@ -353,6 +359,7 @@ namespace ABPlayer
             {
                 Stereo = owner.DisplaysStereo;
                 CanChange = owner.CanChangeDepth;
+                CanUpgradePc = owner.CanUpgradePcDepth;
                 CanUsePc = owner.CanUsePcRtx3DForCurrentFeed;
                 Converting = owner.converting;
                 Switching = owner.switching;
@@ -378,6 +385,7 @@ namespace ABPlayer
             switching ? "切换中" :
             warming ? "取消开启" :
             displaysStereo ? "切回 2D" :
+            IsOnDevice3DBlockedByResolution ? "8K 暂不支持 3D" :
             "端侧 3D";
         string FormatUpgradePcLabel(SpatialCacheItem live, bool secondaryValid)
         {

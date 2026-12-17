@@ -100,21 +100,9 @@ namespace ABPlayer.FieldDebug
         void Update()
         {
             var st = FieldDebugRecorder.CurrentState;
-            if (st == FieldDebugState.Idle) return;
-
-            if (dot)
-            {
-                float pulse = 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(Time.unscaledTime * 3.8f));
-                dot.color = st == FieldDebugState.Recording
-                    ? new Color(1f, 1f, 1f, pulse)
-                    : new Color(1f, 0.96f, 0.72f, pulse);
-            }
-
-            if (st == FieldDebugState.Recording)
-            {
-                int sec = Mathf.FloorToInt(FieldDebugRecorder.ElapsedSeconds);
-                if (sec != lastShownSeconds) RefreshVisual(false);
-            }
+            if (st != FieldDebugState.Recording) return;
+            int sec = Mathf.FloorToInt(FieldDebugRecorder.ElapsedSeconds);
+            if (sec != lastShownSeconds) RefreshVisual(false);
         }
 
         void RefreshVisual(bool forceColors)
@@ -157,6 +145,8 @@ namespace ABPlayer.FieldDebug
             if (sec != lastShownSeconds || forceColors)
             {
                 lastShownSeconds = sec;
+                if (dot && st == FieldDebugState.Recording)
+                    dot.color = (sec & 1) == 0 ? Color.white : new Color(1f, 1f, 1f, 0.52f);
                 label.text = st switch
                 {
                     FieldDebugState.RequestingPermission => compact ? "授权" : "授权中",

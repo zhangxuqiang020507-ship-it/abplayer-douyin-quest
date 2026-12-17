@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 
+from field_debug_report import build_report
 from verify_xr_apk import PACKAGE
 
 REMOTE_ROOT = f"/sdcard/Android/data/{PACKAGE}/files/FieldDebug"
@@ -80,6 +81,14 @@ def main():
     summary = dest / "summary.txt"
     if summary.exists():
         print("\n" + summary.read_text(encoding="utf-8", errors="replace"))
+    report = build_report(dest)
+    print(f"Synced HTML report -> {report['reportPath']} (vrapi={report['vrapiSamples']}s, episodes={report['episodesCount']})")
+    for row in report["breakdown"]:
+        print(
+            f"  {row['segment']:28s} {row['seconds']:3d}s | FPS {row['avg_fps']:4.1f} (min {row['min_fps']:2d}) | "
+            f"Stale {row['stale_per_s']:4.1f}/s (max {row['stale_max']:2d}) | App {row['avg_app_ms']:5.2f}ms | "
+            f"GPU {row['avg_gpu_pct']:4.1f}%@{row['avg_gpu_mhz']} | CPU {row['avg_cpu_pct']:4.1f}%"
+        )
     return 0
 
 

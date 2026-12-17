@@ -122,6 +122,7 @@ namespace ABPlayer
             // and UIParent's layer-7 capture camera never bleeds into the drawer.
             var overlay = front.gameObject.AddComponent<PlayerOverlayCanvas>();
             overlay._overlayEnabled = true;
+            overlay.releaseOnDisable = true;
             overlay.maxTextureSize = 2048;
             overlay.renderInterval = 1;
             overlay.layer = 5;

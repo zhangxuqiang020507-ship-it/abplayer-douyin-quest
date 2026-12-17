@@ -37,6 +37,7 @@ namespace ABPlayer
         public float curveRadius;
         public bool overlapMask;
         public bool _overlayEnabled;
+        internal bool releaseOnDisable;
 
         private Canvas canvas;
         private SharedOVROverlayCanvas shared;
@@ -113,6 +114,7 @@ namespace ABPlayer
                 flat.drawOffset = renderIntervalFrameOffset;
                 flat.placement = placement;
                 flat.compositionDepth = depth;
+                flat.releaseResourcesOnDisable = releaseOnDisable;
                 flat.enabled = true;
             }
             else

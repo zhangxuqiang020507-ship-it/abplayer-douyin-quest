@@ -194,6 +194,39 @@ namespace ABPlayer.Editor
                     throw new Exception(wave4ResShader + " shader is missing or failed to compile" + details);
                 }
             }
+            {
+                var holeMat = new Material(Resources.Load<Shader>("Shaders/ABPlayerEnvironmentScreenHole"));
+                try
+                {
+                    if (holeMat.FindPass("HolePunch") < 0 || holeMat.FindPass("OutwardSkirt") < 0 || holeMat.FindPass("AmbientHalo") < 0)
+                        throw new Exception("ABPlayerEnvironmentScreenHole missing expected named passes");
+                }
+                finally { UnityEngine.Object.DestroyImmediate(holeMat); }
+                if (!Mathf.Approximately(EnvironmentScreenHole.ComputeEffectivePadRatio(false, false, 0.45f), 0f) ||
+                    !Mathf.Approximately(EnvironmentScreenHole.ComputeEffectivePadRatio(true, false, 0.45f), 0.16f) ||
+                    !Mathf.Approximately(EnvironmentScreenHole.ComputeEffectivePadRatio(false, true, 0.40f), 0.45f))
+                    throw new Exception("EnvironmentScreenHole.ComputeEffectivePadRatio contract mismatch");
+                if (!SharedOVROverlayCanvas.ShouldAllowDirtyRedraw(false, 3072 * 2304, false, 1, 0, 10, 10, true) ||
+                    !SharedOVROverlayCanvas.ShouldAllowDirtyRedraw(true, 3072 * 2304, false, 1, 0, 10, int.MinValue, false) ||
+                    !SharedOVROverlayCanvas.ShouldAllowDirtyRedraw(true, 3072 * 2304, false, 1, 0, 11, 10, false) ||
+                    !SharedOVROverlayCanvas.ShouldAllowDirtyRedraw(true, 3072 * 2304, false, 1, 0, 15, 10, true) ||
+                    SharedOVROverlayCanvas.ShouldAllowDirtyRedraw(true, 3072 * 2304, false, 2, 0, 11, 10, false) ||
+                    !SharedOVROverlayCanvas.ShouldAllowDirtyRedraw(true, 3072 * 2304, false, 2, 0, 12, 10, false))
+                    throw new Exception("SharedOVROverlayCanvas.ShouldAllowDirtyRedraw pacing contract mismatch");
+                if (PassThroughRelight.ShouldRefreshVideoLighting(true, false, true, false, 0, 0, 12, 12, true, 1000, 1000, 5f, 4f) ||
+                    !PassThroughRelight.ShouldRefreshVideoLighting(true, false, true, false, 0, 0, 13, 12, true, 1000, 1000, 5f, 6f) ||
+                    !PassThroughRelight.ShouldRefreshVideoLighting(true, false, true, false, 1, 0, 12, 12, true, 1000, 1000, 5f, 6f) ||
+                    PassThroughRelight.ShouldRefreshVideoLighting(false, false, true, false, 0, 0, 0, 0, false, 1000, 1000, 5f, 4f) ||
+                    !PassThroughRelight.ShouldRefreshVideoLighting(false, false, true, false, 0, 0, 0, 0, true, 1000, 1000, 5.05f, 5.05f))
+                    throw new Exception("PassThroughRelight.ShouldRefreshVideoLighting dedup contract mismatch");
+                if (!MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf(true, true, true, 0, false, false, false, false, false) ||
+                    MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf(false, true, true, 0, false, false, false, false, false) ||
+                    MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf(true, true, true, 1, false, false, false, false, false) ||
+                    MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf(true, true, true, 0, true, false, false, false, false) ||
+                    MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf(true, true, true, 0, false, false, true, false, false) ||
+                    MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf(true, true, true, 0, false, false, false, false, true))
+                    throw new Exception("MyVulkanSurfacePlugin.ComputeShouldUseFlatMonoHalf gating contract mismatch");
+            }
             var envCatalog = Resources.Load<VirtualEnvironmentCatalog>(VirtualEnvironmentCatalog.ResourcesPath);
             string[] requiredEnvIds =
             {
@@ -210,7 +243,8 @@ namespace ABPlayer.Editor
                 "on-air",
                 "rain-crossing",
                 "lecture-301",
-                "starsea"
+                "starsea",
+                "emberlake"
             };
             if (!envCatalog || envCatalog.environments == null || envCatalog.environments.Count < requiredEnvIds.Length)
                 throw new Exception("VirtualEnvironmentCatalog is missing required Wave 4 entries");
@@ -229,6 +263,27 @@ namespace ABPlayer.Editor
                     throw new Exception($"Virtual environment '{envDesc.id}' missing Resources prefab '{envDesc.resourcesPrefabPath}'");
                 if (!envPrefab.GetComponentInChildren<VirtualEnvironmentAdapter>(true))
                     throw new Exception($"Virtual environment '{envDesc.id}' prefab is missing a VirtualEnvironmentAdapter component");
+                if (envDesc.id == "emberlake")
+                {
+                    var camp = envPrefab.GetComponent<FixedVenueAdapter>();
+                    if (!camp || !camp.panel || !camp.room || envDesc.requiresFilmMirrorTexture ||
+                        !envDesc.usesAmbientFilmTint || !envDesc.supportsFilmLink ||
+                        Vector3.Distance(camp.panel.transform.localPosition, new Vector3(0,2.09f,6.075f)) > .001f ||
+                        Vector3.Distance(camp.panel.transform.localScale, new Vector3(6.48f,3.645f,1)) > .001f)
+                        throw new Exception("Invalid Emberlake seat, screen or film link");
+                    var mesh = camp.room.GetComponent<MeshFilter>().sharedMesh;
+                    var materials = camp.room.sharedMaterials;
+                    if (!mesh || mesh.vertexCount >= 65536 || mesh.subMeshCount != materials.Length ||
+                        !mesh.HasVertexAttribute(UnityEngine.Rendering.VertexAttribute.TexCoord1) ||
+                        materials.Any(m => !m || !m.shader || m.shader.name != "ABPlayer/Emberlake" ||
+                            !m.mainTexture || m.renderQueue >= VirtualEnvironmentAdapter.ForbiddenQueueThreshold) ||
+                        !materials.Any(m => m.GetFloat("_Style")==1 && m.GetTexture("_Detail") &&
+                            m.GetTexture("_Detail").width==2048 && !m.GetTexture("_Detail").isDataSRGB) ||
+                        !materials.Any(m => m.GetFloat("_Style")==4 && m.GetTexture("_Detail")) ||
+                        !materials.Any(m => m.GetFloat("_Style")==6 && !m.mainTexture.isDataSRGB &&
+                            m.GetFloat("_Write")==0 && m.GetFloat("_Add")==1))
+                        throw new Exception("Invalid Emberlake mesh, shadow map, water or flames");
+                }
                 if (envDesc.id == "starsea")
                 {
                     var arena = envPrefab.GetComponent<FixedVenueAdapter>();

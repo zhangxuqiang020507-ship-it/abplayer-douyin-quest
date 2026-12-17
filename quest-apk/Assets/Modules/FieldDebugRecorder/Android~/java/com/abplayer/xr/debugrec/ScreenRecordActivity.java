@@ -13,15 +13,19 @@ import android.util.Log;
 public final class ScreenRecordActivity extends Activity {
     private static final int REQUEST_MEDIA_PROJECTION = 48192;
     private boolean handled;
+    private long sessionToken;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         overridePendingTransition(0, 0);
+        sessionToken = getIntent() != null
+                ? getIntent().getLongExtra(ScreenRecordService.EXTRA_SESSION_TOKEN, 0L)
+                : 0L;
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             if (mpm == null) {
-                ScreenRecorder.fail("no_media_projection_service");
+                ScreenRecorder.fail(sessionToken, "no_media_projection_service");
                 finishSilently();
                 return;
             }
@@ -29,7 +33,7 @@ public final class ScreenRecordActivity extends Activity {
             startActivityForResult(captureIntent, REQUEST_MEDIA_PROJECTION);
         } catch (Throwable t) {
             Log.e(ScreenRecorder.TAG, "createScreenCaptureIntent failed", t);
-            ScreenRecorder.fail("consent_intent_error:" + t.getClass().getSimpleName());
+            ScreenRecorder.fail(sessionToken, "consent_intent_error:" + t.getClass().getSimpleName());
             finishSilently();
         }
     }
@@ -40,9 +44,9 @@ public final class ScreenRecordActivity extends Activity {
         if (requestCode != REQUEST_MEDIA_PROJECTION) return;
         handled = true;
         if (resultCode == RESULT_OK && data != null) {
-            ScreenRecorder.onConsentGranted(getApplicationContext(), resultCode, data);
+            ScreenRecorder.onConsentGranted(getApplicationContext(), sessionToken, resultCode, data);
         } else {
-            ScreenRecorder.fail("permission_denied");
+            ScreenRecorder.fail(sessionToken, "permission_denied");
         }
         finishSilently();
     }
@@ -50,8 +54,8 @@ public final class ScreenRecordActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (!handled && ScreenRecorder.getState() == ScreenRecorder.STATE_REQUESTING) {
-            ScreenRecorder.fail("permission_cancelled");
+        if (!handled && ScreenRecorder.isSessionTokenCurrent(sessionToken)) {
+            ScreenRecorder.fail(sessionToken, "permission_cancelled");
         }
     }
 

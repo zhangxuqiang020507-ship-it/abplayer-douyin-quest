@@ -48,6 +48,8 @@ namespace ABPlayer.FieldDebug
         string mp4Path = "";
         string videoStatus = "not_started";
         string videoResolution = "";
+        double startedEpochSec;
+        double videoStartedEpochSec;
         float recordStartedRealtime;
         DateTime startedUtc;
 
@@ -61,8 +63,11 @@ namespace ABPlayer.FieldDebug
         int errorCount, warningCount, exceptionCount, hitchCount, httpCount, httpFailCount;
         float worstFrameMs, nextPerfAt, nextFlushAt, nextStatePollAt, nextVideoPosAt;
         long lastLoggedVideoPosMs = -10000;
+        long lastPerfRenderCount, lastPerfCursorRenderCount;
 
-        string lastUiSig = "", lastRaySig = "", lastVideoSig = "", lastJobsSig = "", lastSelectedGo = "";
+        string lastUiSig = "", lastRaySig = "", lastVideoSig = "", lastJobsSig = "", lastSelectedGo = "", lastEnvSig = "";
+        bool lastHeadMoving;
+        bool hasLastHeadMoving;
         static readonly Encoding Utf8NoBom = new UTF8Encoding(false);
         static readonly Regex SecretQueryPattern = new(
             @"((?:^|[?&;\s,""'`])(?:token|access_token|auth|key|qrcode_key|cookie|sessdata|bili_jct|refresh_token|dedeuserid|dedeuserid__ckmd5|password|secret)\s*=\s*)([^&\s;,""'`]+)",
@@ -114,8 +119,16 @@ namespace ABPlayer.FieldDebug
             if (state != FieldDebugState.Idle) return;
 
             startedUtc = DateTime.UtcNow;
-            sessionId = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
-            sessionDir = Path.Combine(Application.persistentDataPath, "FieldDebug", sessionId);
+            string rootDir = Path.Combine(Application.persistentDataPath, "FieldDebug");
+            string baseId = DateTime.Now.ToString("yyyyMMdd_HHmmss_fff", CultureInfo.InvariantCulture);
+            sessionId = baseId;
+            sessionDir = Path.Combine(rootDir, sessionId);
+            int suffix = 2;
+            while (Directory.Exists(sessionDir))
+            {
+                sessionId = $"{baseId}_{suffix++}";
+                sessionDir = Path.Combine(rootDir, sessionId);
+            }
             mp4Path = Path.Combine(sessionDir, "screen.mp4");
 
             try
@@ -138,10 +151,17 @@ namespace ABPlayer.FieldDebug
             topErrorSummaries.Clear();
             secondFrameMs.Clear();
             while (pendingUnityLogs.TryDequeue(out _)) { }
-            lastUiSig = lastRaySig = lastVideoSig = lastJobsSig = lastSelectedGo = "";
+            lastUiSig = lastRaySig = lastVideoSig = lastJobsSig = lastSelectedGo = lastEnvSig = "";
+            lastHeadMoving = false;
+            hasLastHeadMoving = false;
             lastLoggedVideoPosMs = -10000;
+            lastPerfRenderCount = SharedOVROverlayCanvas.RenderCount;
+            lastPerfCursorRenderCount = SharedOVROverlayCanvas.CursorRenderCount;
+            SharedOVROverlayCanvas.ConsumeUiDirtySummary();
             videoStatus = "requesting";
             videoResolution = "";
+            startedEpochSec = Math.Round(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0, 3);
+            videoStartedEpochSec = 0.0;
 
             recordStartedRealtime = Time.realtimeSinceStartup;
             nextPerfAt = recordStartedRealtime + 1f;
@@ -152,24 +172,34 @@ namespace ABPlayer.FieldDebug
             Application.logMessageReceivedThreaded += OnUnityLog;
             SetState(FieldDebugState.RequestingPermission);
 
+            bool telemetryStarted = FieldDebugAndroidBridge.StartTelemetry(sessionDir);
             WriteEvent("session_start", BuildSnapshot("start"));
+            WriteEvent("vrapi_telemetry", new
+            {
+                started = telemetryStarted,
+                status = FieldDebugAndroidBridge.GetTelemetryStatus()
+            });
 
-            bool startedNative = FieldDebugAndroidBridge.Start(mp4Path, 1600, 900, 30, 6_000_000);
+            // Low-overhead diagnostic profile: 640x360 @ 30fps, 1.5 Mbps H.264 saved locally on headset
+            // so visual judder/scroll jumps correlate cleanly with VrApi without saturating Quest 3 GPU.
+            bool startedNative = FieldDebugAndroidBridge.Start(mp4Path, 640, 360, 30, 1_500_000);
             nativeState = FieldDebugAndroidBridge.GetState();
             if (!startedNative)
             {
                 videoStatus = "start_failed:" + FieldDebugAndroidBridge.GetLastError();
                 WriteEvent("screen_rec", new { status = videoStatus });
                 SetState(FieldDebugState.Recording);
-                CatalogHomeView.Instance?.Feedback("录屏未启动（" + videoStatus + "），已开启全量运行日志");
+                CatalogHomeView.Instance?.Feedback("录屏未启动（" + videoStatus + "），已开启 VrApi + 全量运行日志");
             }
             else if (nativeState == NativeRecState.Recording)
             {
                 videoResolution = FieldDebugAndroidBridge.GetRecordedResolution();
+                long epochMs = FieldDebugAndroidBridge.GetStartedEpochMs();
+                if (epochMs > 0) videoStartedEpochSec = Math.Round(epochMs / 1000.0, 3);
                 videoStatus = "recording";
-                WriteEvent("screen_rec", new { status = videoStatus, resolution = videoResolution });
+                WriteEvent("screen_rec", new { status = videoStatus, resolution = videoResolution, videoStartedEpoch = videoStartedEpochSec });
                 SetState(FieldDebugState.Recording);
-                CatalogHomeView.Instance?.Feedback("开始诊断录制（画面 + 全量日志）");
+                CatalogHomeView.Instance?.Feedback($"开始轻量诊断录制（{videoResolution} + VrApi + 日志）");
             }
             else
             {
@@ -202,8 +232,25 @@ namespace ABPlayer.FieldDebug
 
             DrainUnityLogs();
             Application.logMessageReceivedThreaded -= OnUnityLog;
+            FieldDebugAndroidBridge.StopTelemetry();
 
             string nativeErr = FieldDebugAndroidBridge.GetLastError();
+            string telemetryStatus = FieldDebugAndroidBridge.GetTelemetryStatus();
+            int vrapiCount = FieldDebugAndroidBridge.GetVrApiCount();
+            int nativeLogCount = FieldDebugAndroidBridge.GetNativeLogCount();
+            string telemetrySummaryRaw = FieldDebugAndroidBridge.GetTelemetrySummaryJson();
+            JObject telemetrySummary = null;
+            if (!string.IsNullOrEmpty(telemetrySummaryRaw))
+            {
+                try { telemetrySummary = JObject.Parse(telemetrySummaryRaw); }
+                catch { }
+            }
+            if (videoStartedEpochSec <= 0.0)
+            {
+                long epochMs = FieldDebugAndroidBridge.GetStartedEpochMs();
+                if (epochMs > 0) videoStartedEpochSec = Math.Round(epochMs / 1000.0, 3);
+            }
+            double endedEpochSec = Math.Round(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0, 3);
             long mp4Bytes = File.Exists(mp4Path) ? new FileInfo(mp4Path).Length : 0L;
             if (mp4Bytes > 1024)
             {
@@ -222,7 +269,11 @@ namespace ABPlayer.FieldDebug
                 durationSec,
                 videoStatus,
                 videoResolution,
+                videoStartedEpoch = videoStartedEpochSec,
                 mp4Bytes,
+                telemetryStatus,
+                vrapiSamples = vrapiCount,
+                nativeLogLines = nativeLogCount,
                 errorCount,
                 exceptionCount,
                 warningCount,
@@ -243,6 +294,9 @@ namespace ABPlayer.FieldDebug
                     ["sessionId"] = sessionId,
                     ["startedUtc"] = startedUtc.ToString("O"),
                     ["endedUtc"] = DateTime.UtcNow.ToString("O"),
+                    ["startedEpoch"] = startedEpochSec,
+                    ["videoStartedEpoch"] = videoStartedEpochSec,
+                    ["endedEpoch"] = endedEpochSec,
                     ["durationSeconds"] = durationSec,
                     ["stopReason"] = reason,
                     ["appIdentifier"] = Application.identifier,
@@ -253,6 +307,10 @@ namespace ABPlayer.FieldDebug
                     ["videoStatus"] = videoStatus,
                     ["videoResolution"] = videoResolution,
                     ["mp4Bytes"] = mp4Bytes,
+                    ["telemetryStatus"] = telemetryStatus,
+                    ["vrapiSamples"] = vrapiCount,
+                    ["nativeLogLines"] = nativeLogCount,
+                    ["vrapiSummary"] = telemetrySummary,
                     ["errorCount"] = errorCount,
                     ["exceptionCount"] = exceptionCount,
                     ["warningCount"] = warningCount,
@@ -269,6 +327,14 @@ namespace ABPlayer.FieldDebug
                 sb.AppendLine($"Duration: {durationSec:0.0}s | StopReason: {reason}");
                 sb.AppendLine($"Device: {SystemInfo.deviceModel} | OS: {SystemInfo.operatingSystem}");
                 sb.AppendLine($"Screen MP4: {videoStatus} ({videoResolution}, {mp4Bytes / 1024f:0.0} KB)");
+                if (telemetrySummary != null && vrapiCount > 0)
+                {
+                    sb.AppendLine($"VrApi: {vrapiCount}s | avg {telemetrySummary["avgFps"]} / min {telemetrySummary["minFps"]} FPS | Stale {telemetrySummary["staleTotal"]} (maxBurst {telemetrySummary["staleMaxBurst"]}) | Tear {telemetrySummary["tearTotal"]} | avg App {telemetrySummary["avgAppMs"]}ms | GPU {telemetrySummary["avgGpuPct"]}% | minFree {telemetrySummary["minFreeMb"]}MB");
+                }
+                else
+                {
+                    sb.AppendLine($"VrApi: {telemetryStatus} (samples={vrapiCount}, nativeLines={nativeLogCount})");
+                }
                 sb.AppendLine($"Logs: {exceptionCount} exceptions, {errorCount} errors, {warningCount} warnings");
                 sb.AppendLine($"Perf: {hitchCount} hitches (>22ms), worst frame = {worstFrameMs:0.0} ms");
                 sb.AppendLine($"HTTP: {httpCount} total, {httpFailCount} failed");
@@ -282,7 +348,7 @@ namespace ABPlayer.FieldDebug
                     sb.AppendLine("--- Top Errors / Exceptions ---");
                     foreach (var line in topErrorSummaries) sb.AppendLine("  " + line);
                 }
-                sb.AppendLine("Files: screen.mp4, events.jsonl, unity.log, meta.json, summary.txt");
+                sb.AppendLine("Files: screen.mp4, vrapi.log, native.log, events.jsonl, unity.log, meta.json, summary.txt");
                 sb.AppendLine("Path: " + sessionDir);
                 File.WriteAllText(Path.Combine(sessionDir, "summary.txt"), sb.ToString(), Utf8NoBom);
             }
@@ -317,12 +383,14 @@ namespace ABPlayer.FieldDebug
                 if (curNative == NativeRecState.Recording)
                 {
                     videoResolution = FieldDebugAndroidBridge.GetRecordedResolution();
+                    long epochMs = FieldDebugAndroidBridge.GetStartedEpochMs();
+                    if (epochMs > 0) videoStartedEpochSec = Math.Round(epochMs / 1000.0, 3);
                     videoStatus = "recording";
-                    WriteEvent("screen_rec", new { status = "recording", resolution = videoResolution });
+                    WriteEvent("screen_rec", new { status = "recording", resolution = videoResolution, videoStartedEpoch = videoStartedEpochSec });
                     if (state == FieldDebugState.RequestingPermission)
                     {
                         SetState(FieldDebugState.Recording);
-                        CatalogHomeView.Instance?.Feedback($"诊断录屏已开始（{videoResolution} + 全量日志）");
+                        CatalogHomeView.Instance?.Feedback($"轻量诊断录屏已开始（{videoResolution} + VrApi + 日志）");
                     }
                     else StateChanged?.Invoke();
                 }
@@ -337,8 +405,9 @@ namespace ABPlayer.FieldDebug
                 else if (curNative == NativeRecState.Idle && prev == NativeRecState.Recording)
                 {
                     string err = FieldDebugAndroidBridge.GetLastError();
-                    videoStatus = string.IsNullOrEmpty(err) ? "stopped_externally" : err;
-                    WriteEvent("screen_rec", new { status = videoStatus });
+                    string stopReason = string.IsNullOrEmpty(err) ? "stopped_externally" : err;
+                    videoStatus = stopReason;
+                    WriteEvent("screen_rec", new { status = "stopped", reason = stopReason });
                     StateChanged?.Invoke();
                 }
             }
@@ -383,10 +452,23 @@ namespace ABPlayer.FieldDebug
                     secondFrameMs.Sort();
                     int n = secondFrameMs.Count;
                     float sum = 0f;
-                    for (int i = 0; i < n; i++) sum += secondFrameMs[i];
+                    int over13_5ms = 0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        float ms = secondFrameMs[i];
+                        sum += ms;
+                        if (ms >= 13.5f) over13_5ms++;
+                    }
                     float avg = sum / n;
                     float p95 = secondFrameMs[Mathf.Clamp((int)(n * 0.95f), 0, n - 1)];
                     float max = secondFrameMs[n - 1];
+                    long curRender = SharedOVROverlayCanvas.RenderCount;
+                    long curCursor = SharedOVROverlayCanvas.CursorRenderCount;
+                    long cursorDelta = Math.Max(0L, curCursor - lastPerfCursorRenderCount);
+                    long uiDelta = Math.Max(0L, (curRender - lastPerfRenderCount) - cursorDelta);
+                    string dirtySources = SharedOVROverlayCanvas.ConsumeUiDirtySummary();
+                    lastPerfRenderCount = curRender;
+                    lastPerfCursorRenderCount = curCursor;
                     var player = MyVulkanSurfacePlugin.Instance;
                     WriteEvent("perf_1s", new
                     {
@@ -394,6 +476,11 @@ namespace ABPlayer.FieldDebug
                         avgMs = Math.Round(avg, 1),
                         p95Ms = Math.Round(p95, 1),
                         maxMs = Math.Round(max, 1),
+                        over13_5ms,
+                        uiRedraws = uiDelta,
+                        cursorRedraws = cursorDelta,
+                        lastDirty = uiDelta > 0 ? SharedOVROverlayCanvas.LastUiDirtySource : "",
+                        dirtySources = uiDelta > 0 ? dirtySources : "",
                         monoMb = Math.Round(Profiler.GetMonoUsedSizeLong() / 1048576d, 1),
                         allocMb = Math.Round(Profiler.GetTotalAllocatedMemoryLong() / 1048576d, 1),
                         posMs = player && player.HasFrame ? player.PositionMs : -1L,
@@ -466,12 +553,45 @@ namespace ABPlayer.FieldDebug
                 WriteEvent("ray_state", new { rays = raySig, selected = selectedGo });
             }
 
+            // Virtual Environment, Foveation & Head-Motion diff
+            var envMgr = VirtualEnvironmentManager.Instance;
+            string envId = envMgr && envMgr.ActiveDescriptor ? envMgr.ActiveDescriptor.id : "passthrough";
+            string targetEnvId = envMgr && envMgr.TargetDescriptor ? envMgr.TargetDescriptor.id : "";
+            bool envPassthrough = !VirtualEnvironmentManager.IsVirtualEnvironmentEffectivelyVisible || VirtualEnvironmentManager.KeepPassthroughVisible;
+            bool seated = FixedVenueAdapter.IsSeated;
+            bool holePunch = VirtualEnvironmentManager.RequiresUnderlayHolePunch;
+            string fovMode = Application.platform == RuntimePlatform.Android && OVRManager.display != null
+                ? $"{OVRManager.foveatedRenderingLevel}:{(OVRManager.useDynamicFoveatedRendering ? "D" : "S")}"
+                : "none";
+            string envSig = $"{envId}|{targetEnvId}|{envPassthrough}|{seated}|{holePunch}|{fovMode}";
+            if (envSig != lastEnvSig)
+            {
+                lastEnvSig = envSig;
+                WriteEvent("env_state", new
+                {
+                    envId,
+                    targetEnvId,
+                    passthrough = envPassthrough,
+                    seated,
+                    holePunch,
+                    foveation = fovMode
+                });
+            }
+
+            bool headMoving = PassthroughFrostedPanel.IsHeadMovingNow();
+            if (!hasLastHeadMoving || headMoving != lastHeadMoving)
+            {
+                hasLastHeadMoving = true;
+                lastHeadMoving = headMoving;
+                WriteEvent("head_motion", new { moving = headMoving });
+            }
+
             // Video Player & 2D<->3D conversion diff
             var player = MyVulkanSurfacePlugin.Instance;
             var mgr = PlayerApp.GetVideoPlayerManager();
             if (player)
             {
-                string vSig = $"{player.currentTrackedContentId}|{player.currentTrackedPlaySessionId}|{player.HasFrame}|{player.IsPlaying.Value}|{player.IsLoading}|{player.StereoLayout}|{mgr?.DisplaysStereo}|{player.CanSeek}|{player.SecondaryReady}|{mgr?.ConversionLabel}|{mgr?.ConversionMessage}|{player.PlaybackError}|{player.FlatOverlayVisible}";
+                string vSig = $"{player.currentTrackedContentId}|{player.currentTrackedPlaySessionId}|{player.HasFrame}|{player.IsPlaying.Value}|{player.IsLoading}|{player.StereoLayout}|{mgr?.DisplaysStereo}|{player.CanSeek}|{player.SecondaryReady}|{mgr?.ConversionLabel}|{mgr?.ConversionMessage}|{player.PlaybackError}|{player.FlatOverlayVisible}|{player.ActiveVideoWidth}x{player.ActiveVideoHeight}|{player.IsOnDevice3DRequested}|{player.OnDevice3DOverlayActive}|{player.OnDevice3DActive}|{player.IsPanoMode.Value}";
                 if (vSig != lastVideoSig)
                 {
                     lastVideoSig = vSig;
@@ -486,8 +606,14 @@ namespace ABPlayer.FieldDebug
                         loading = player.IsLoading,
                         posMs = player.PositionMs,
                         durMs = player.currentTrackedDurationMs,
+                        vidW = player.ActiveVideoWidth,
+                        vidH = player.ActiveVideoHeight,
                         stereoLayout = player.StereoLayout,
                         displaysStereo = mgr?.DisplaysStereo ?? false,
+                        req3D = player.IsOnDevice3DRequested,
+                        overlay3D = player.OnDevice3DOverlayActive,
+                        active3D = player.OnDevice3DActive,
+                        pano = player.IsPanoMode.Value,
                         canSeek = player.CanSeek,
                         secondaryReady = player.SecondaryReady,
                         convLabel = mgr?.ConversionLabel,
@@ -607,6 +733,7 @@ namespace ABPlayer.FieldDebug
                 var entry = new JObject
                 {
                     ["t"] = Math.Round(Mathf.Max(0f, Time.realtimeSinceStartup - recordStartedRealtime), 3),
+                    ["epoch"] = Math.Round(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0, 3),
                     ["ts"] = DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture),
                     ["kind"] = kind,
                     ["data"] = data != null ? JToken.FromObject(data) : JValue.CreateNull()
@@ -621,6 +748,8 @@ namespace ABPlayer.FieldDebug
             var home = CatalogHomeView.Instance;
             var net = PlayerApp.GetNetworkManager();
             var repo = home?.Repository;
+            var envMgr = VirtualEnvironmentManager.Instance;
+            var player = MyVulkanSurfacePlugin.Instance;
             return new
             {
                 phase,
@@ -630,6 +759,12 @@ namespace ABPlayer.FieldDebug
                 device = SystemInfo.deviceModel,
                 os = SystemInfo.operatingSystem,
                 screen = $"{Screen.width}x{Screen.height}",
+                envId = envMgr && envMgr.ActiveDescriptor ? envMgr.ActiveDescriptor.id : "passthrough",
+                seated = FixedVenueAdapter.IsSeated,
+                vidW = player ? player.ActiveVideoWidth : 0,
+                vidH = player ? player.ActiveVideoHeight : 0,
+                req3D = player && player.IsOnDevice3DRequested,
+                overlay3D = player && player.OnDevice3DOverlayActive,
                 spatialOrigin = net ? net.spatialOrigin : null,
                 avmOrigin = net ? net.avmOrigin : null,
                 frostedTheme = UIThemeManager.IsFrostedTheme,
@@ -736,6 +871,7 @@ namespace ABPlayer.FieldDebug
             if (state != FieldDebugState.Idle && state != FieldDebugState.Finalizing)
             {
                 FieldDebugAndroidBridge.Stop();
+                FieldDebugAndroidBridge.StopTelemetry();
                 CompleteFinalize("app_quit", false);
             }
         }
@@ -744,7 +880,11 @@ namespace ABPlayer.FieldDebug
         {
             if (Instance == this)
             {
-                if (state != FieldDebugState.Idle) CompleteFinalize("destroyed", false);
+                if (state != FieldDebugState.Idle)
+                {
+                    if (state != FieldDebugState.Finalizing) FieldDebugAndroidBridge.Stop();
+                    CompleteFinalize("destroyed", false);
+                }
                 Instance = null;
             }
         }

@@ -4,11 +4,17 @@ using UnityEngine;
 
 namespace ABPlayer
 {
+    public enum DanmakuDisplayMode
+    {
+        DualWing = 0,
+        Overlay = 1
+    }
+
     /// <summary>
-    /// Active dual-wing live-stream danmaku entry:
-    /// <c>Side</c> is <c>0</c> (Left wing) or <c>1</c> (Right wing),
-    /// <c>LaneIndex</c> is the target vertical chat row (<c>0</c> = newest bottom row, pushed upward as new entries arrive),
-    /// and <c>VisualSlot</c> smoothly steps toward <c>LaneIndex</c> with zero horizontal sliding.
+    /// Active danmaku entry shared by dual-wing live-stream mode and Z-floated overlay mode:
+    /// in DualWing mode, <c>Side</c> is <c>0</c> (Left) or <c>1</c> (Right) and <c>VisualSlot</c> steps vertically;
+    /// in Overlay mode, <c>X</c> and <c>Width</c> are normalized to band width (<c>0</c> = left, <c>1</c> = right)
+    /// and <c>LaneIndex</c> is top-to-bottom (<c>0 .. LaneCount - 1</c>).
     /// </summary>
     public sealed class ActiveDanmaku
     {
@@ -36,18 +42,21 @@ namespace ABPlayer
     }
 
     /// <summary>
-    /// Pure C# dual-wing live-stream danmaku scheduler:
-    /// stationary live-chat rows flanking both sides of the screen (no horizontal gliding),
-    /// smooth vertical slot stepping, spatial top/bottom feathering, and idle breathing fade-out.
+    /// Pure C# dual-mode danmaku scheduler supporting both:
+    /// 1) DualWing: stationary live-chat rows flanking both sides of the screen with vertical stepping and breathing fade;
+    /// 2) Overlay: classic horizontal scrolling + top/bottom fixed danmaku with collision/catch-up avoidance.
     /// </summary>
     public sealed class DanmakuLayoutEngine
     {
         public const int MinLanes = 1;
-        public const int MaxLanes = 12;
-        public const int HardMaxActiveItems = 64;
+        public const int MaxLanes = 18;
+        public const int HardMaxActiveItems = 96;
 
+        DanmakuDisplayMode displayMode = DanmakuDisplayMode.DualWing;
         int laneCount = 5;
         float scrollDurationSec = 5.6f;
+        float overlayScrollDurationSec = 8.2f;
+        float overlayLaneClearanceMargin = 0.028f;
         float speedMultiplier = 1.0f;
         float fontSizeScale = 0.74f;
         float opacity = 0.88f;
@@ -57,7 +66,8 @@ namespace ABPlayer
         bool allowColor = true;
         bool immersiveQuietMode;
         int maxActiveItems = HardMaxActiveItems;
-        float fixedDurationSec = 5.2f;
+        float fixedDurationSec = 4.4f;
+        bool overlayFontSizeDirty;
 
         readonly List<DanmakuItem> timeline = new();
         readonly HashSet<long> loadedIds = new();
@@ -75,6 +85,18 @@ namespace ABPlayer
         float idleSinceSpawnSec;
         float breathAlpha = 1f;
 
+        public DanmakuDisplayMode DisplayMode
+        {
+            get => displayMode;
+            set
+            {
+                if (displayMode == value) return;
+                displayMode = value;
+                ClearActive();
+                hasLastPts = false;
+            }
+        }
+
         public int LaneCount
         {
             get => laneCount;
@@ -83,10 +105,22 @@ namespace ABPlayer
                 int next = Mathf.Clamp(value, MinLanes, MaxLanes);
                 if (laneCount == next) return;
                 laneCount = next;
-                for (int i = 0; i < active.Count; i++)
+                if (displayMode == DanmakuDisplayMode.Overlay)
                 {
-                    if (active[i].LaneIndex >= laneCount)
-                        active[i].RemainingSec = Mathf.Min(active[i].RemainingSec, 0.22f);
+                    // Immediately drop out-of-range lanes so shrinking the display area takes effect even while paused.
+                    for (int i = active.Count - 1; i >= 0; i--)
+                    {
+                        if (active[i].LaneIndex >= laneCount)
+                            RecycleAt(i);
+                    }
+                }
+                else
+                {
+                    for (int i = 0; i < active.Count; i++)
+                    {
+                        if (active[i].LaneIndex >= laneCount)
+                            active[i].RemainingSec = Mathf.Min(active[i].RemainingSec, 0.22f);
+                    }
                 }
             }
         }
@@ -95,6 +129,12 @@ namespace ABPlayer
         {
             get => scrollDurationSec;
             set => scrollDurationSec = Mathf.Clamp(value, 2.5f, 16.0f);
+        }
+
+        public float OverlayScrollDurationSec
+        {
+            get => overlayScrollDurationSec;
+            set => overlayScrollDurationSec = Mathf.Clamp(value, 3.2f, 16.0f);
         }
 
         public float SpeedMultiplier
@@ -111,6 +151,7 @@ namespace ABPlayer
                 float clamped = Mathf.Clamp(value, 0.38f, 1.60f);
                 if (Mathf.Approximately(fontSizeScale, clamped)) return;
                 fontSizeScale = clamped;
+                overlayFontSizeDirty = true;
                 // Immediately rescale all currently visible items on screen (even while paused).
                 for (int i = 0; i < active.Count; i++)
                     active[i].FontSize = active[i].RawBaseSize * fontSizeScale;
@@ -257,6 +298,9 @@ namespace ABPlayer
             float playbackSpeed,
             Func<string, float, float> measureWidth = null)
         {
+            if (displayMode == DanmakuDisplayMode.Overlay)
+                return StepOverlay(ptsMs, dtSec, playing, playbackSpeed, measureWidth);
+
             if (ptsMs < 0L) ptsMs = 0L;
             bool seekJump = hasLastPts && Math.Abs(ptsMs - lastPtsMs) > 1200L;
             bool allowBackfill = !hasLastPts || seekJump || active.Count == 0;
@@ -373,6 +417,312 @@ namespace ABPlayer
             }
 
             return active;
+        }
+
+        IReadOnlyList<ActiveDanmaku> StepOverlay(
+            long ptsMs,
+            float dtSec,
+            bool playing,
+            float playbackSpeed,
+            Func<string, float, float> measureWidth)
+        {
+            if (ptsMs < 0L) ptsMs = 0L;
+            float baseScrollDur = Mathf.Clamp(overlayScrollDurationSec / speedMultiplier, 3.2f, 15.0f);
+            long backfillWindowMs = Math.Min(8500L, Math.Max(3500L, (long)(baseScrollDur * 950f)));
+
+            bool seekJump = hasLastPts && Math.Abs(ptsMs - lastPtsMs) > 1200L;
+            bool allowBackfill = !hasLastPts || seekJump || active.Count == 0;
+            if (!hasLastPts || seekJump)
+            {
+                ClearActive();
+                int seedFromMs = (int)Math.Max(0L, ptsMs - backfillWindowMs);
+                nextCursor = LowerBound(seedFromMs);
+                hasLastPts = true;
+                lastPtsMs = ptsMs;
+            }
+            else
+            {
+                lastPtsMs = ptsMs;
+            }
+
+            float effSpeed = Mathf.Clamp(float.IsFinite(playbackSpeed) && playbackSpeed > 0f ? playbackSpeed : 1f, 0.25f, 4f);
+            float rawUiDt = dtSec > 0f && float.IsFinite(dtSec) ? Mathf.Min(dtSec, 0.1f) : 0f;
+            float effDt = playing ? rawUiDt * effSpeed : 0f;
+
+            // Classic overlay danmaku never dims the whole layer during quiet stretches.
+            breathAlpha = 1f;
+            idleSinceSpawnSec = 0f;
+
+            bool remeasureWidths = overlayFontSizeDirty;
+            overlayFontSizeDirty = false;
+
+            // 1. Advance existing items (pause freezes motion cleanly).
+            for (int i = active.Count - 1; i >= 0; i--)
+            {
+                var a = active[i];
+                a.FontSize = a.RawBaseSize * fontSizeScale;
+                if (remeasureWidths && !string.IsNullOrEmpty(a.Text))
+                {
+                    float w = measureWidth != null
+                        ? measureWidth(a.Text, a.FontSize)
+                        : EstimateNormalizedWidth(a.Text, a.FontSize);
+                    if (!float.IsFinite(w) || w <= 0.005f)
+                        w = EstimateNormalizedWidth(a.Text, a.FontSize);
+                    a.Width = Mathf.Clamp(w, 0.03f, 2.5f);
+                    if (a.IsScroll)
+                        a.Speed = (1.0f + a.Width) / baseScrollDur;
+                    else
+                        a.X = Mathf.Clamp01((1.0f - a.Width) * 0.5f);
+                }
+
+                if (effDt > 0f)
+                {
+                    a.AgeSec += effDt;
+                    if (a.IsScroll)
+                    {
+                        a.X -= a.Speed * effDt;
+                        if (a.LaneIndex >= laneCount)
+                        {
+                            a.RemainingSec -= effDt;
+                            if (a.RemainingSec <= 0f)
+                            {
+                                RecycleAt(i);
+                                continue;
+                            }
+                        }
+                        if (a.X + a.Width < -0.02f)
+                        {
+                            RecycleAt(i);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        a.RemainingSec -= effDt;
+                        if (a.RemainingSec <= 0f)
+                        {
+                            RecycleAt(i);
+                            continue;
+                        }
+                    }
+                }
+
+                if (a.IsScroll)
+                {
+                    float overflowFade = a.LaneIndex >= laneCount ? Mathf.Clamp01(a.RemainingSec / 0.22f) : 1f;
+                    a.Alpha = opacity * overflowFade;
+                }
+                else
+                {
+                    float entryAlpha = Mathf.Clamp01((a.AgeSec + 0.02f) / 0.16f);
+                    float exitAlpha = Mathf.Clamp01(a.RemainingSec / 0.35f);
+                    a.Alpha = opacity * entryAlpha * exitAlpha;
+                }
+            }
+
+            // Expire burst-dedup tracking window (1.5s window).
+            while (recentTextQueue.Count > 0 && ptsMs - recentTextQueue.Peek().ptsMs > 1500L)
+            {
+                var old = recentTextQueue.Dequeue();
+                if (recentTextCounts.TryGetValue(old.text, out int c))
+                {
+                    if (c <= 1) recentTextCounts.Remove(old.text);
+                    else recentTextCounts[old.text] = c - 1;
+                }
+            }
+
+            // 2. Spawn due cues onto collision-free scroll / top / bottom tracks.
+            if (timeline.Count > 0)
+            {
+                long minValidMs = Math.Max(0L, ptsMs - (allowBackfill ? backfillWindowMs : 1200L));
+                int maxBurstThisStep = allowBackfill ? Mathf.Max(laneCount * 2, 16) : 8;
+                int spawnedThisStep = 0;
+                while (nextCursor < timeline.Count && timeline[nextCursor].ProgressMs <= ptsMs)
+                {
+                    var item = timeline[nextCursor++];
+                    if (item.ProgressMs < minValidMs)
+                        continue;
+                    if (spawnedThisStep >= maxBurstThisStep)
+                    {
+                        totalDroppedForCollision++;
+                        continue;
+                    }
+                    if (TrySpawnOverlay(item, (int)ptsMs, baseScrollDur, measureWidth))
+                        spawnedThisStep++;
+                }
+            }
+
+            return active;
+        }
+
+        bool TrySpawnOverlay(DanmakuItem item, int currentPtsMs, float baseScrollDur, Func<string, float, float> measureWidth)
+        {
+            if (active.Count >= maxActiveItems)
+                return false;
+            if (item.Weight < minWeight)
+                return false;
+            if (item.IsTop && !allowTop)
+                return false;
+            if (item.IsBottom && !allowBottom)
+                return false;
+            if (item.Id != 0L)
+            {
+                for (int i = 0; i < active.Count; i++)
+                {
+                    if (active[i].Id == item.Id)
+                        return false;
+                }
+            }
+
+            recentTextCounts.TryGetValue(item.Content, out int sameRecent);
+            if (sameRecent >= 2)
+                return false;
+
+            float rawBase = Mathf.Clamp((item.FontSize > 0 ? item.FontSize : 25f) / 25f, 0.86f, 1.18f);
+            float liveSize = rawBase * fontSizeScale;
+            float width = measureWidth != null
+                ? measureWidth(item.Content, liveSize)
+                : EstimateNormalizedWidth(item.Content, liveSize);
+            if (!float.IsFinite(width) || width <= 0.005f)
+                width = EstimateNormalizedWidth(item.Content, liveSize);
+            width = Mathf.Clamp(width, 0.03f, 2.5f);
+
+            float elapsedSec = Mathf.Max(0f, (currentPtsMs - item.ProgressMs) * 0.001f);
+            int chosenLane;
+            float x;
+            float speed = 0f;
+            float lifetimeSec;
+            float remainingSec;
+
+            if (item.IsScroll)
+            {
+                lifetimeSec = baseScrollDur;
+                speed = (1.0f + width) / baseScrollDur;
+                x = 1.0f - elapsedSec * speed;
+                if (x + width <= 0.03f)
+                    return false;
+                chosenLane = FindOverlayScrollLane(x, width, speed);
+                remainingSec = (x + width + 0.02f) / Mathf.Max(1e-4f, speed);
+            }
+            else
+            {
+                float speedBlend = Mathf.Lerp(1f, speedMultiplier, 0.45f);
+                lifetimeSec = Mathf.Clamp(fixedDurationSec / speedBlend, 2.2f, 7.5f);
+                remainingSec = lifetimeSec - elapsedSec;
+                if (remainingSec <= 0.35f)
+                    return false;
+                chosenLane = FindOverlayFixedLane(bottomUp: item.IsBottom);
+                x = Mathf.Clamp01((1.0f - width) * 0.5f);
+            }
+
+            if (chosenLane < 0)
+            {
+                totalDroppedForCollision++;
+                return false;
+            }
+
+            var node = pool.Count > 0 ? pool.Pop() : new ActiveDanmaku();
+            node.Id = item.Id;
+            node.Mode = item.Mode;
+            node.Side = 0;
+            node.LaneIndex = chosenLane;
+            node.VisualSlot = chosenLane;
+            node.X = x;
+            node.Width = width;
+            node.RawBaseSize = rawBase;
+            node.FontSize = liveSize;
+            node.Color = allowColor ? item.ToColor32(255) : new Color32(255, 255, 255, 255);
+            node.Alpha = opacity;
+            node.Text = item.Content;
+            node.Speed = speed;
+            node.AgeSec = elapsedSec;
+            node.LifetimeSec = lifetimeSec;
+            node.RemainingSec = remainingSec;
+            node.SpawnPtsMs = currentPtsMs;
+            active.Add(node);
+
+            recentTextQueue.Enqueue((currentPtsMs, item.Content));
+            recentTextCounts[item.Content] = sameRecent + 1;
+            return true;
+        }
+
+        int FindOverlayScrollLane(float newX, float newWidth, float newSpeed)
+        {
+            float margin = overlayLaneClearanceMargin;
+            float newEnd = newX + newWidth;
+            for (int lane = 0; lane < laneCount; lane++)
+            {
+                bool conflict = false;
+                for (int i = 0; i < active.Count; i++)
+                {
+                    var a = active[i];
+                    if (!a.IsScroll || a.LaneIndex != lane) continue;
+                    float aEnd = a.X + a.Width;
+
+                    // Immediate horizontal overlap check (including clearance gap).
+                    if (newX < aEnd + margin && newEnd + margin > a.X)
+                    {
+                        conflict = true;
+                        break;
+                    }
+                    // Catch-up check when existing item leads and new item is faster.
+                    if (aEnd <= newX && newSpeed > a.Speed && aEnd > 0f && a.Speed > 1e-4f)
+                    {
+                        float tExit = aEnd / a.Speed;
+                        if (newX - newSpeed * tExit < margin)
+                        {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                    // Symmetric catch-up check (can happen during seek backfill).
+                    else if (newEnd <= a.X && a.Speed > newSpeed && newEnd > 0f && newSpeed > 1e-4f)
+                    {
+                        float tExit = newEnd / newSpeed;
+                        if (a.X - a.Speed * tExit < margin)
+                        {
+                            conflict = true;
+                            break;
+                        }
+                    }
+                }
+                if (!conflict)
+                    return lane;
+            }
+            return -1;
+        }
+
+        int FindOverlayFixedLane(bool bottomUp)
+        {
+            if (bottomUp)
+            {
+                for (int lane = laneCount - 1; lane >= 0; lane--)
+                {
+                    if (!IsOverlayFixedLaneOccupied(lane, isBottom: true))
+                        return lane;
+                }
+            }
+            else
+            {
+                for (int lane = 0; lane < laneCount; lane++)
+                {
+                    if (!IsOverlayFixedLaneOccupied(lane, isBottom: false))
+                        return lane;
+                }
+            }
+            return -1;
+        }
+
+        bool IsOverlayFixedLaneOccupied(int lane, bool isBottom)
+        {
+            for (int i = 0; i < active.Count; i++)
+            {
+                var a = active[i];
+                if (a.LaneIndex != lane) continue;
+                if (isBottom ? a.IsBottom : a.IsTop)
+                    return true;
+            }
+            return false;
         }
 
         bool TrySpawn(DanmakuItem item, int currentPtsMs, bool isBackfill, Func<string, float, float> measureWidth)

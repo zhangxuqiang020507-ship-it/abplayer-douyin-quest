@@ -842,7 +842,7 @@ namespace ABPlayer.Editor
             Require(home.Grid.m_Content.GetComponent<GridLayoutGroup>().constraintCount==3 && home.State.Items.Count==24,"catalog layout");
             var gridHit = home.Grid.GetComponent<Image>();
             Require(gridHit && gridHit.raycastTarget && gridHit.color.a <= 0.001f &&
-                !gridHit.canvasRenderer.cullTransparentMesh &&
+                !gridHit.canvasRenderer.cullTransparentMesh && gridHit.depth >= 0 &&
                 ExecuteEvents.GetEventHandler<IDragHandler>(gridHit.gameObject) == home.Grid.gameObject &&
                 ExecuteEvents.GetEventHandler<IInitializePotentialDragHandler>(gridHit.gameObject) == home.Grid.gameObject,
                 "catalog grid empty-space raycast surface must forward drags to OptimizedLoopVerticalScrollRect");
@@ -1084,6 +1084,31 @@ namespace ABPlayer.Editor
                     $"danmaku dual-wing bubble placement or live font scaling failed (smallH={smallQuadH:F4}, largeH={largeQuadH:F4})");
                 Click(dmMid);
                 yield return null;
+                var dmStyleOverlay = Named(dmPopup.Front, "弹幕样式_常规");
+                var dmStyleDualWing = Named(dmPopup.Front, "弹幕样式_双翼");
+                var dmShieldStrict = Named(dmPopup.Front, "云屏蔽_严格");
+                Require(dmStyleOverlay != null && dmStyleDualWing != null && dmShieldStrict != null, "missing danmaku display style or shield buttons");
+                CheckToolbarHit(dmStyleOverlay, dmPopup.HitCollider);
+                CheckToolbarHit(dmShieldStrict, dmPopup.HitCollider);
+                Click(dmStyleOverlay);
+                yield return Until("danmaku switched to Z-floated overlay mode", () =>
+                    dmCtrl.DisplayMode == DanmakuDisplayMode.Overlay && dmCtrl.ActiveCount > 0 &&
+                    dmCtrl.MeshRenderer.ActiveQuadCount > 0, 8);
+                var ovVerts = dmMeshFilter && dmMeshFilter.sharedMesh ? dmMeshFilter.sharedMesh.vertices : Array.Empty<Vector3>();
+                float ovHalfW = dmCtrl.LastOverlayBandWidthMeters * 0.5f + 0.015f;
+                var ovScreenTx = (player.FlatOverlay && player.FlatOverlayVisible) ? player.FlatOverlay.transform : Relighted.GetScreenTransform();
+                float ovPullDist = ovScreenTx ? Vector3.Dot(ovScreenTx.position - dmCtrl.MeshRenderer.Transform.position, ovScreenTx.forward) : 0f;
+                Require(dmCtrl.MeshRenderer.Transform.GetComponentsInChildren<OVROverlay>(true).Length == 0 &&
+                    dmCtrl.MeshRenderer.ActiveDrawCallCount <= 2 &&
+                    dmCtrl.MeshRenderer.ActiveBubbleCount == 0 &&
+                    dmCtrl.LastOverlayPullMeters >= 0.025f &&
+                    ovPullDist >= 0.024f &&
+                    ovVerts.Length >= 4 && ovVerts.All(v => Mathf.Abs(v.x) <= ovHalfW),
+                    $"danmaku overlay mode invariant failed (drawCalls={dmCtrl.MeshRenderer.ActiveDrawCallCount}, bubbles={dmCtrl.MeshRenderer.ActiveBubbleCount}, pull={dmCtrl.LastOverlayPullMeters:F3}/{ovPullDist:F3}, halfW={ovHalfW:F3}, verts={ovVerts.Length})");
+                Click(dmStyleDualWing);
+                yield return Until("danmaku restored to dual-wing mode", () =>
+                    dmCtrl.DisplayMode == DanmakuDisplayMode.DualWing && dmCtrl.ActiveCount > 0 &&
+                    dmCtrl.MeshRenderer.ActiveBubbleCount > 0, 8);
                 Click(Named(dmPopup.Front, "关闭"));
                 Require(!dmPopup.IsOpen, "danmaku popup close failed");
 
@@ -3629,7 +3654,7 @@ namespace ABPlayer.Editor
             bool outward = Relighted.GetOutwardFeatherMode();
             var depthTest = Relighted.GetSpaitalVideoMaterial().GetFloat("_ScreenZTest");
             float aspect = player.AspectRatio.Value;
-            string[] ids = { "exhibit-07", "table-08", "on-air", "rain-crossing", "starsea", "lecture-301" };
+            string[] ids = { "exhibit-07", "table-08", "on-air", "rain-crossing", "starsea", "emberlake", "lecture-301" };
             float MaterialAlpha() => Relighted.GetSpaitalVideoMaterial().GetFloat("_ResolutionPaywallAlpha");
             bool Restored() => !VirtualEnvironmentManager.ScreenHiddenForTransition && MaterialAlpha() > .001f &&
                 Mathf.Abs(MaterialAlpha() - Relighted.GetCurrentFlatVideoVisualAlpha()) < .001f;
@@ -3650,7 +3675,7 @@ namespace ABPlayer.Editor
                 Require(Restored(), "Screen presentation was not restored for " + id);
                 var room = FixedVenueAdapter.Current;
                 var screen = Relighted.GetScreenTransform();
-                float sceneScale = id=="starsea" ? 5f : id=="rain-crossing" ? 2.65f : 1f;
+                float sceneScale = id=="starsea" ? 5f : id=="rain-crossing" ? 2.65f : id=="emberlake" ? 1.5f : 1f;
                 if (previousSeat is Pose pose)
                     Require(Vector3.Distance(room.transform.position, pose.position) < .001f &&
                         Quaternion.Angle(room.transform.rotation, pose.rotation) < .05f, "Venue switch moved recentered viewer");
@@ -3679,12 +3704,12 @@ namespace ABPlayer.Editor
                 Require(props.GetFloat("_FixedVenue") == 1 && Relighted.ComputeCurrentOutwardPadNorm() == 0 &&
                     mgr.ScreenHoleOutwardPadNorm == 0 && !mgr.ActiveDescriptor.requiresFilmMirrorTexture, "Fixed edge policy");
                 Require(room.panel.sharedMaterial.GetFloat("_ScreenZTest")==8f, "Chair can obscure screen edge");
-                if (id=="starsea")
+                if (id is "starsea" or "emberlake")
                 {
                     room.room.GetPropertyBlock(props);
-                    Require(props.GetFloat("_BroadcastLive")>.5f,"Starsea idle image remained visible during playback");
+                    Require(props.GetFloat("_BroadcastLive")>.5f,"Venue screen in idle state during playback: " + id);
                 }
-                if (id is "on-air" or "starsea" or "lecture-301")
+                if (id is "on-air" or "starsea" or "emberlake" or "lecture-301")
                 {
                     ui.ExitImmersiveUIMode();
                     yield return Until("Seat chrome visible",()=>ui.ChromeAlpha>.99f,2);
@@ -3905,7 +3930,7 @@ namespace ABPlayer.Editor
             {
                 var card = grid.Find("EnvCard_" + entry.id) as RectTransform;
                 Require(card && card.GetComponent<Button>().interactable, "Missing picker target " + entry.id);
-                if (entry.id == "starsea" || entry.id == PelagicAdapter.GalleryId)
+                if (entry.id == "starsea" || entry.id == "emberlake" || entry.id == PelagicAdapter.GalleryId)
                 {
                     var image = card.Find("PreviewBanner").GetComponent<RawImage>();
                     Require(image && image.texture == entry.thumbnail.texture && !image.raycastTarget,
@@ -3930,8 +3955,8 @@ namespace ABPlayer.Editor
                 right = pos.x + card.rect.width;
                 rows[rows.Count-1]++;
             }
-            if (manager.Entries.Count == 14)
-                Require(rows.SequenceEqual(new[]{4,4,6}), "Expected two ocean/free rows and one fixed venue row");
+            if (manager.Entries.Count == 15)
+                Require(rows.SequenceEqual(new[]{4,4,4,3}), "Expected two free rows and two fixed venue rows");
             checks["environmentCardRows"] = rows;
         }
 

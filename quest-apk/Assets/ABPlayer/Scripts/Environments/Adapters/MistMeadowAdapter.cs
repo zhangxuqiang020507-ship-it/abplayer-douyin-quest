@@ -14,6 +14,8 @@ namespace ABPlayer
         static readonly int ArrivalId = Shader.PropertyToID("_MeadowArrivalMist");
         bool linkEnabled = true;
 
+        public override float MinimumEyeHeight => 1.52f;
+
         public override void OnEnvironmentEnter(in EnvironmentEnterContext context)
         {
             fogSettings = GetComponentInChildren<MeadowFogSettings>(true);

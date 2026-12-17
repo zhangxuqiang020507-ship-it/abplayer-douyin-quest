@@ -248,3 +248,34 @@ func TestAPKManualCheckShowsConnectingSpinnerAndResultFeedback(t *testing.T) {
 		t.Fatalf("expected failure toast on manual error check, got kind=%q notice=%q", kind, notice)
 	}
 }
+
+func TestAPKProgressPercentageNotTruncated(t *testing.T) {
+	t.Setenv("ABPLAYER_DATA_DIR", t.TempDir())
+	a := NewApp()
+	t.Cleanup(a.Shutdown)
+	a.settings.OnboardingDone = true
+	a.tab = TabSync
+	a.mu.Lock()
+	a.apkProgress = 0.35
+	a.apkLastResult = "下载失败: unexpected EOF"
+	a.mu.Unlock()
+
+	tester := ui.NewTester(a.View(), 960, 650)
+	tester.Frame()
+	pctRect, ok := tester.Find("35%")
+	if !ok {
+		t.Fatalf("expected 35%% label in APK progress row, texts=%v", tester.Texts())
+	}
+	if pctRect.W < 22 {
+		t.Fatalf("expected untruncated width for 35%% label, got rect=%+v", pctRect)
+	}
+
+	a.mu.Lock()
+	a.apkProgress = 1.0
+	a.mu.Unlock()
+	tester.Frame()
+	pct100, ok := tester.Find("100%")
+	if !ok || pct100.W < 28 {
+		t.Fatalf("expected untruncated width for 100%% label, ok=%v rect=%+v", ok, pct100)
+	}
+}

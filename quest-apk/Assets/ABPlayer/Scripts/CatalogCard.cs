@@ -24,6 +24,7 @@ namespace ABPlayer
         static Texture2D cachedNavAtlas;
         Texture2D defaultAvatar;
         Material defaultCoverMaterial;
+        float defaultCoverRadius = 30f;
         AutoRawImageCropper defaultCropper;
         RoundedCoverCropper customCropper;
         ButtonHoverAlphaEffect hoverAlpha;
@@ -34,13 +35,17 @@ namespace ABPlayer
         float defaultHoverPpu;
         PillShape hoverPillShape;
         GameObject highlightBackdrop;
+        Image highlightBackdropImage;
+        CoverBackdropRounder highlightBackdropRounder;
         Vector2 baseButtonPos, baseTitlePos, baseTitleSize, baseVrPos, baseUserDataSize, baseUserNamePos, baseUserNameSize;
         float layoutW = -1f, layoutH = -1f;
         bool layoutCustom, layoutHideAvatar, layoutShowVr, holdingVisual;
         Image rim, hold;
         Image authorHitSurface;
         Button authorButton;
+        ButtonHoverColorEffect authorHoverFx;
         Color defaultAuthorColor;
+        bool cardPressed;
         TMP_Text status;
         Image badge;
         PointerEventData pointer;
@@ -69,8 +74,28 @@ namespace ABPlayer
             hoverAlpha=shortPress.GetComponent<ButtonHoverAlphaEffect>();
             titleMarquee=shortPress.GetComponent<MarqueeTextEffect>();
             shortPressImage=shortPress.targetGraphic as Image;
-            if(shortPressImage){ defaultHoverSprite=shortPressImage.sprite; defaultHoverType=shortPressImage.type; defaultHoverPpu=shortPressImage.pixelsPerUnitMultiplier; }
-            var hbd=root.Find("highLightBackdrop"); if(hbd) highlightBackdrop=hbd.gameObject;
+            if(shortPressImage)
+            {
+                defaultHoverSprite=shortPressImage.sprite; defaultHoverType=shortPressImage.type; defaultHoverPpu=shortPressImage.pixelsPerUnitMultiplier;
+                var c = shortPressImage.color;
+                shortPressImage.color = new Color(c.r, c.g, c.b, 0f);
+            }
+            if(hoverAlpha)
+            {
+                hoverAlpha.useExternalVisual = true;
+                hoverAlpha.ExternalHoverChanged = OnCardHoverChanged;
+            }
+            // External halo owns both hover and pressed brightness; disable Button ColorTint so
+            // pressing/releasing the alpha=0 hit plate never mutates CanvasRenderer tint or dirties UIParent.
+            if(shortPress) shortPress.transition = Selectable.Transition.None;
+            var hbd=(cover ? cover.transform.Find("highLightBackdrop") : null) ?? root.Find("highLightBackdrop");
+            if(hbd)
+            {
+                highlightBackdrop=hbd.gameObject;
+                highlightBackdropImage=hbd.GetComponent<Image>();
+                if(highlightBackdropImage)
+                    highlightBackdropRounder=highlightBackdrop.GetComponent<CoverBackdropRounder>() ?? highlightBackdrop.AddComponent<CoverBackdropRounder>();
+            }
             var titleMask=(RectTransform)title.transform.parent;
             baseTitlePos=titleMask.anchoredPosition; baseTitleSize=titleMask.sizeDelta;
             if(projectionIcon) baseVrPos=((RectTransform)projectionIcon.transform).anchoredPosition;
@@ -79,6 +104,8 @@ namespace ABPlayer
             var userName=(RectTransform)author.transform;
             baseUserNamePos=userName.anchoredPosition; baseUserNameSize=userName.sizeDelta;
             defaultCoverMaterial=cover.material;
+            if(defaultCoverMaterial && defaultCoverMaterial.HasProperty("_Radius"))
+                defaultCoverRadius=defaultCoverMaterial.GetFloat("_Radius");
             defaultCropper=cover.GetComponent<AutoRawImageCropper>();
 
             title.richText=author.richText=false;
@@ -96,15 +123,12 @@ namespace ABPlayer
             authorHitRect.offsetMax = new Vector2(4f, 3f);
             authorHitSurface = RoundedSurface(authorHitRect, Color.clear, 10f, true);
             authorButton = AttachButton(authorHitRect, authorHitSurface);
-            var authorHoverFx = authorHitRect.gameObject.AddComponent<ButtonHoverColorEffect>();
+            authorHoverFx = authorHitRect.gameObject.AddComponent<ButtonHoverColorEffect>();
             authorHoverFx.normalColor = Color.clear;
             authorHoverFx.hoverColor = new Color(1f, 1f, 1f, 0.14f);
             authorHoverFx.fadeDuration = 0.08f;
-            authorHitRect.gameObject.AddComponent<CatalogHover>().Change = over =>
-            {
-                if (!author) return;
-                author.color = (over && authorButton && authorButton.interactable) ? Color.white : defaultAuthorColor;
-            };
+            authorHoverFx.useExternalVisual = true;
+            authorHoverFx.ExternalHoverChanged = OnAuthorHoverChanged;
             authorButton.onClick.AddListener(() =>
             {
                 if (media != null && CanOpenUploader(media))
@@ -188,7 +212,7 @@ namespace ABPlayer
                 if(defaultCropper) defaultCropper.enabled=false;
                 if(!customCropper) customCropper=cover.gameObject.AddComponent<RoundedCoverCropper>();
                 customCropper.enabled=true;
-                customCropper.Bind(cover,defaultCoverMaterial,18f,1.5f);
+                customCropper.Bind(cover,defaultCoverMaterial,18f,1.5f,0.72f);
             }
             else
             {
@@ -196,6 +220,14 @@ namespace ABPlayer
                 cover.material=defaultCoverMaterial;
                 cover.uvRect=new Rect(0f,0f,1f,1f);
                 if(defaultCropper) { defaultCropper.enabled=true; defaultCropper.UpdateCrop(); }
+            }
+            if(highlightBackdropImage)
+            {
+                highlightBackdropImage.material=customAspect
+                    ? (home ? home.AvmBackdropMaterial(defaultCoverMaterial) : defaultCoverMaterial)
+                    : defaultCoverMaterial;
+                if(highlightBackdropRounder && cover)
+                    highlightBackdropRounder.Bind(cover.rectTransform,highlightBackdropImage);
             }
 
             float pad=home.FramePadding;
@@ -211,12 +243,18 @@ namespace ABPlayer
             title.rectTransform.anchoredPosition=Vector2.zero;
             title.text=media.Title ?? "";
             author.text=media.Author ?? "";
-            author.color=defaultAuthorColor;
-            if(!same){ CancelHold(); consumed=false; previousState=null; fadeStart=0f; }
+            if(!same)
+            {
+                cardPressed=false;
+                RemoveCardHaloImmediate();
+                RemoveAuthorHaloImmediate();
+                CancelHold(); consumed=false; previousState=null; fadeStart=0f;
+            }
             bool group=media.Group!=null;
             bool canOpenUploader = CanOpenUploader(media);
             if (authorButton) authorButton.interactable = canOpenUploader;
             if (authorHitSurface) authorHitSurface.raycastTarget = canOpenUploader;
+            if (author.color != defaultAuthorColor) author.color = defaultAuthorColor;
             bool custom=home.IsAvmGrid && !group;
             bool isVr360=!group && string.Equals(media.Projection,"VR360",StringComparison.OrdinalIgnoreCase);
             bool showVr=isVr360 || (!group && string.Equals(media.Projection,"VR180",StringComparison.OrdinalIgnoreCase));
@@ -245,6 +283,12 @@ namespace ABPlayer
             if(!group && DouyinClient.NeedsMetadataEnrichment(media))
                 home.RequestDouyinMetadataEnrichment(media);
             Refresh();
+            if (hoverAlpha && hoverAlpha.isHovering) ShowCardHalo();
+            else if (authorHoverFx && authorHoverFx.isHovering)
+            {
+                if (canOpenUploader) ShowAuthorHalo();
+                else HideAuthorHalo();
+            }
         }
         internal void RefreshMetadata()
         {
@@ -308,22 +352,100 @@ namespace ABPlayer
             }
         }
         public void OnPointerEnter(PointerEventData e){ }
-        public void OnPointerExit(PointerEventData e){ if(pointer!=null) consumed=true; CancelHold(); }
+        public void OnPointerExit(PointerEventData e){ cardPressed=false; if(pointer!=null) consumed=true; CancelHold(); }
         public void OnPointerDown(PointerEventData e)
         {
             consumed=false;
+            cardPressed=true;
+            if (hoverAlpha && hoverAlpha.isHovering) ShowCardHalo();
             if(media==null || media.Source=="douyin" || media.Group!=null || media.Native || cache?.Full==true || cache?.Active==true ||
                home.Repository.Busy(media) || !home.Repository.Capabilities.CanUseRtx3D) return;
             pointer=e; started=Time.unscaledTime;
         }
-        public void OnPointerUp(PointerEventData e) { CancelHold(); }
+        public void OnPointerUp(PointerEventData e)
+        {
+            cardPressed=false;
+            if (hoverAlpha && hoverAlpha.isHovering) ShowCardHalo();
+            CancelHold();
+        }
         bool CanOpenUploader(CatalogMedia m) =>
             m != null && m.Group == null &&
             string.Equals(m.Source, "bilibili", StringComparison.OrdinalIgnoreCase) &&
             !BilibiliClient.IsPgcUri(m.Uri) &&
             !(home && home.InUploaderSpace && m.AuthorMid > 0 && m.AuthorMid == home.ActiveUploaderMid);
 
-        void OnDisable(){ titleMarquee?.ResetImmediate(); CancelHold(); if (author) author.color = defaultAuthorColor; }
+        RectTransform CardHaloTarget => (media != null && media.Group != null)
+            ? (RectTransform)shortPress.transform
+            : (cover ? cover.rectTransform : (RectTransform)shortPress.transform);
+
+        void ShowCardHalo()
+        {
+            var halo = home ? home.HoverHalo : null;
+            if (!halo || !shortPress) return;
+            var clip = home.Grid ? home.Grid.viewport : null;
+            if (media != null && media.Group != null)
+                halo.ShowPill((RectTransform)shortPress.transform, clip, 18f, cardPressed ? 0.24f : 0.16f);
+            else
+                halo.ShowCard(CardHaloTarget, clip, layoutCustom ? 18f : defaultCoverRadius, cardPressed);
+        }
+
+        void HideCardHalo()
+        {
+            var halo = home ? home.HoverHalo : null;
+            if (!halo) return;
+            if (cover) halo.Hide(cover.rectTransform);
+            if (shortPress) halo.Hide((RectTransform)shortPress.transform);
+        }
+
+        void RemoveCardHaloImmediate()
+        {
+            var halo = home ? home.HoverHalo : null;
+            if (!halo) return;
+            if (cover) halo.RemoveImmediate(cover.rectTransform);
+            if (shortPress) halo.RemoveImmediate((RectTransform)shortPress.transform);
+        }
+
+        void ShowAuthorHalo()
+        {
+            var halo = home ? home.HoverHalo : null;
+            if (!halo || !authorHitSurface || !authorButton || !authorButton.interactable) return;
+            var clip = home.Grid ? home.Grid.viewport : null;
+            halo.ShowPill(authorHitSurface.rectTransform, clip, 10f, 0.16f);
+        }
+
+        void HideAuthorHalo()
+        {
+            var halo = home ? home.HoverHalo : null;
+            if (halo && authorHitSurface) halo.Hide(authorHitSurface.rectTransform);
+        }
+
+        void RemoveAuthorHaloImmediate()
+        {
+            var halo = home ? home.HoverHalo : null;
+            if (halo && authorHitSurface) halo.RemoveImmediate(authorHitSurface.rectTransform);
+        }
+
+        void OnCardHoverChanged(bool hovered)
+        {
+            if (hovered) ShowCardHalo();
+            else { cardPressed = false; HideCardHalo(); }
+        }
+
+        void OnAuthorHoverChanged(bool hovered)
+        {
+            if (hovered) ShowAuthorHalo();
+            else HideAuthorHalo();
+        }
+
+        void OnDisable()
+        {
+            cardPressed = false;
+            RemoveCardHaloImmediate();
+            RemoveAuthorHaloImmediate();
+            titleMarquee?.ResetImmediate();
+            CancelHold();
+            if (author && author.color != defaultAuthorColor) author.color = defaultAuthorColor;
+        }
         void Update()
         {
             if(!holdingVisual)
@@ -366,5 +488,85 @@ namespace ABPlayer
         public CatalogCard Card;
         public void OnPointerDown(PointerEventData e)=>Card.OnPointerDown(e);
         public void OnPointerUp(PointerEventData e)=>Card.OnPointerUp(e);
+    }
+
+    /// <summary>
+    /// Writes parent cover-space normalized UV (TEXCOORD1) and cover half-size (TEXCOORD2) onto the
+    /// bottom gradient strip so RoundedFeatherRect clips its bottom corners flush with the rounded cover.
+    /// </summary>
+    internal sealed class CoverBackdropRounder : MonoBehaviour, IMeshModifier
+    {
+        RectTransform coverRect;
+        Graphic targetGraphic;
+
+        public void Bind(RectTransform cover, Graphic graphic)
+        {
+            coverRect = cover;
+            targetGraphic = graphic;
+            EnsureCanvasChannels();
+            if (targetGraphic) targetGraphic.SetVerticesDirty();
+        }
+
+        void OnEnable()
+        {
+            EnsureCanvasChannels();
+            if (targetGraphic) targetGraphic.SetVerticesDirty();
+        }
+
+        void OnTransformParentChanged() => EnsureCanvasChannels();
+
+        void OnRectTransformDimensionsChange()
+        {
+            if (targetGraphic) targetGraphic.SetVerticesDirty();
+        }
+
+        void EnsureCanvasChannels()
+        {
+            if (!targetGraphic) return;
+            const AdditionalCanvasShaderChannels needed =
+                AdditionalCanvasShaderChannels.TexCoord1 | AdditionalCanvasShaderChannels.TexCoord2;
+            var canvas = targetGraphic.canvas;
+            if (canvas && (canvas.additionalShaderChannels & needed) != needed)
+                canvas.additionalShaderChannels |= needed;
+            var root = canvas ? canvas.rootCanvas : null;
+            if (root && root != canvas && (root.additionalShaderChannels & needed) != needed)
+                root.additionalShaderChannels |= needed;
+        }
+
+        public void ModifyMesh(Mesh mesh) { }
+
+        public void ModifyMesh(VertexHelper vh)
+        {
+            if (!enabled || vh == null || !coverRect) return;
+            Rect cr = coverRect.rect;
+            if (cr.width <= 1f || cr.height <= 1f) return;
+
+            var selfRect = (RectTransform)transform;
+            bool directChild = selfRect.parent == coverRect && selfRect.localRotation == Quaternion.identity;
+            Vector3 localOffset = selfRect.localPosition;
+            Vector3 localScale = selfRect.localScale;
+            Matrix4x4 toCover = directChild ? Matrix4x4.identity : coverRect.worldToLocalMatrix * selfRect.localToWorldMatrix;
+
+            float halfW = cr.width * 0.5f;
+            float halfH = cr.height * 0.5f;
+            float invW = 1f / cr.width;
+            float invH = 1f / cr.height;
+
+            UIVertex v = default;
+            int count = vh.currentVertCount;
+            for (int i = 0; i < count; i++)
+            {
+                vh.PopulateUIVertex(ref v, i);
+                Vector3 p = directChild
+                    ? new Vector3(
+                        localOffset.x + v.position.x * localScale.x,
+                        localOffset.y + v.position.y * localScale.y,
+                        localOffset.z + v.position.z * localScale.z)
+                    : toCover.MultiplyPoint3x4(v.position);
+                v.uv1 = new Vector2((p.x - cr.xMin) * invW, (p.y - cr.yMin) * invH);
+                v.uv2 = new Vector2(halfW, halfH);
+                vh.SetUIVertex(v, i);
+            }
+        }
     }
 }

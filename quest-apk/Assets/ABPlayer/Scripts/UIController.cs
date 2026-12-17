@@ -882,7 +882,14 @@ namespace ABPlayer
         {
             if (!group || !handleFades.TryGetValue(group, out var tween)) return;
             float start = group.alpha;
-            tween.Play(this, duration, t => group.alpha = Mathf.Lerp(start, show ? 1f : 0f, t));
+            float target = show ? 1f : 0f;
+            if (Mathf.Abs(start - target) <= 1e-4f)
+            {
+                tween.Stop(this);
+                return;
+            }
+            float dur = PassthroughFrostedPanel.IsHeadMovingNow() ? 0f : duration;
+            tween.Play(this, dur, t => group.alpha = Mathf.Lerp(start, target, t));
         }
 
         internal void RefreshHiddenHandles()

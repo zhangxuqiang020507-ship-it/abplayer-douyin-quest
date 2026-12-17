@@ -13,8 +13,15 @@ namespace ABPlayer
         // are enlarged around the seated eye, preserving the centred field of view.
         public const float StreetScale = 2.65f;
         public static bool IsFixedVenueId(string id) =>
-            id == "exhibit-07" || id == "table-08" || id == "on-air" || id == "rain-crossing" || id == "lecture-301" || id == "starsea";
-        public static float ScreenScaleFor(string id) => id == "starsea" ? 5f : id == "rain-crossing" ? StreetScale : 1f;
+            id == "exhibit-07" || id == "table-08" || id == "on-air" || id == "rain-crossing" ||
+            id == "lecture-301" || id == "starsea" || id == "emberlake";
+        public static float ScreenScaleFor(string id) => id switch
+        {
+            "starsea" => 5f,
+            "rain-crossing" => StreetScale,
+            "emberlake" => 1.5f,
+            _ => 1f
+        };
         public static Vector3 ScreenCenterFor(string id)
         {
             if (id == "lecture-301") return new Vector3(0f, 2.17f, 4.56f);
@@ -49,7 +56,7 @@ namespace ABPlayer
         Transform parent;
         Renderer floating;
         FixedVenueControls controls;
-        bool seated, seatedPhoto, paused, feed, photo, wasHidden, studio, concert;
+        bool seated, seatedPhoto, paused, feed, photo, wasHidden, studio, concert, camp;
         bool MediaActive => feed || photo;
         Vector3 position, scale;
         Quaternion rotation;
@@ -65,6 +72,8 @@ namespace ABPlayer
             screenScale = ScreenScaleFor(context.Descriptor.id);
             studio = context.Descriptor.id == "on-air";
             concert = context.Descriptor.id == "starsea";
+            camp = context.Descriptor.id == "emberlake";
+            if (camp) tint = Color.black;
             lighting = new MaterialPropertyBlock();
             panel.gameObject.layer = 0;
             panel.enabled = false;
@@ -274,7 +283,7 @@ namespace ABPlayer
             level = Mathf.Lerp(level, hasMedia && seated ? .61f : 1f, k);
             Color target = frame.HasVideo && frame.FilmLinkEnabled
                 ? frame.AmbientColor * Mathf.Clamp01(frame.Luminance) : Color.black;
-            tint = Color.Lerp(tint, target, k);
+            tint = camp ? FilterCampLight(tint, target, Time.unscaledDeltaTime) : Color.Lerp(tint, target, k);
             // Preserve the authored key light at the player's default slider level.
             float exposure = frame.EnvironmentBrightness / BrightnessController.DEFAULT_BRIGHTNESS;
             if (exposure > 1f) exposure = 1f + (exposure - 1f) * .36f;
@@ -285,9 +294,21 @@ namespace ABPlayer
             lighting.SetVector(Lighting, new Vector4(tint.r, tint.g, tint.b, intensity));
             if (studio)
                 lighting.SetFloat(BroadcastLive, seated && ((frame.HasVideo && player && player.IsPlaying.Value) || hasPhoto) ? 1f : 0f);
-            if (concert)
-                lighting.SetFloat(BroadcastLive, seated && hasMedia ? 1f : 0f);
+            if (concert || camp)
+                lighting.SetFloat(BroadcastLive, seated && (camp || hasMedia) ? 1f : 0f);
             room.SetPropertyBlock(lighting);
+        }
+
+        // Shared by the live player and the editor's deterministic lighting checks.
+        public static Color FilterCampLight(Color current, Color target, float elapsed)
+        {
+            // Keep saturated flashes out of the periphery. A long frame after
+            // resume cannot bypass the low pass.
+            float luma = target.r*.2126f + target.g*.7152f + target.b*.0722f;
+            target = Color.Lerp(target, new Color(luma,luma,luma), .29f);
+            target *= .68f / Mathf.Max(1f, target.maxColorComponent);
+            float dt = Mathf.Clamp(elapsed,0,.05f);
+            return Color.Lerp(current, target, 1f - Mathf.Exp(-dt*1.45f));
         }
 
         public override void OnEnvironmentPausedForPano(bool value)

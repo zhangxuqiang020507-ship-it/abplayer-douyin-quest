@@ -44,6 +44,7 @@ Material:
     - _UVRectX: 0
     - _UVRectY: 0
     - _UseUIAlphaClip: 0
+    - _UseUV1Rect: 1
     m_Colors:
     - _Color: {r: 1, g: 1, b: 1, a: 1}
   m_BuildTextureStacks: []

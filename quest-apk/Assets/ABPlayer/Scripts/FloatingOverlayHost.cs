@@ -121,6 +121,7 @@ namespace ABPlayer
 
             Overlay = Front.gameObject.AddComponent<PlayerOverlayCanvas>();
             Overlay._overlayEnabled = true;
+            Overlay.releaseOnDisable = true;
             Overlay.maxTextureSize = maxTextureSize;
             Overlay.renderInterval = 1;
             Overlay.layer = 5;

@@ -27,10 +27,6 @@ Material:
         m_Texture: {fileID: 2800000, guid: 0ae982cf1d4cbd342ab410f8548cdc48, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
-    - _MainTex:
-        m_Texture: {fileID: 2800000, guid: 0828742dc2aa7b94591c1278cca60e5c, type: 3}
-        m_Scale: {x: 1, y: 1}
-        m_Offset: {x: 0, y: 0}
     m_Ints: []
     m_Floats:
     - _LeafExposure: 1.32

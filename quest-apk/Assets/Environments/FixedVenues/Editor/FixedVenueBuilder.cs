@@ -12,7 +12,7 @@ namespace ABPlayer.Editor
     {
         const string Art = "Assets/Environments/FixedVenues/";
         const string Library = "Assets/Resources/Environments/";
-        static readonly string[] Ids = { "exhibit-07", "table-08", "on-air", "rain-crossing", "lecture-301", "starsea" };
+        static readonly string[] Ids = { "exhibit-07", "table-08", "on-air", "rain-crossing", "lecture-301", "starsea", "emberlake" };
 
         public static void AppendVenues(VirtualEnvironmentCatalog catalog)
         {
@@ -32,6 +32,7 @@ namespace ABPlayer.Editor
             foreach (var id in Ids)
             {
                 if (id=="starsea") BakeStarsea();
+                else if (id=="emberlake") BakeEmberlake();
                 else Bake(id, surfaces, drape);
             }
             var catalog = AssetDatabase.LoadAssetAtPath<VirtualEnvironmentCatalog>(Library+"VirtualEnvironmentCatalog.asset");

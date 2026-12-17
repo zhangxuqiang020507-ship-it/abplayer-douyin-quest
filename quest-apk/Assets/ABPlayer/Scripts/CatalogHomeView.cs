@@ -36,6 +36,7 @@ namespace ABPlayer
         public string Source { get; private set; }
         public CatalogBrowseState State => states[Source + "/" + tabs[Source]];
         public OptimizedLoopVerticalScrollRect Grid { get; private set; }
+        public CardHoverHaloOverlay HoverHalo { get; private set; }
         public bool InTasks { get; private set; }
         public RectTransform MainRoot => main;
         public RectTransform ToolbarRoot => header;
@@ -48,7 +49,7 @@ namespace ABPlayer
         readonly Material[] avmFrames=new Material[4];
         readonly Material[] taskFrames=new Material[4];
         readonly Material[] drawerFrames=new Material[4];
-        Material holdFrameMat;
+        Material holdFrameMat, avmBackdropMat, avmBackdropSource;
         RectTransform main, header, body, pool, popover, popoverBackdrop, tasksRoot, toastBox;
         CanvasGroup toastGroup, popoverGroup;
         readonly Tween toastFade = new(), popoverFade = new();
@@ -150,6 +151,8 @@ namespace ABPlayer
             foreach(var m in taskFrames) if(m) Destroy(m);
             foreach(var m in drawerFrames) if(m) Destroy(m);
             if(holdFrameMat) Destroy(holdFrameMat);
+            if(avmBackdropMat) Destroy(avmBackdropMat);
+            if(HoverHalo) Destroy(HoverHalo.gameObject);
             if(Instance==this) Instance=null;
         }
         void Update()
@@ -188,6 +191,7 @@ namespace ABPlayer
             if(visible && !InTasks && Grid) State.Offset=Offset;
             if(search && search.isFocused) search.DeactivateInputField();
             rail?.ClearHover();
+            HoverHalo?.Clear();
             ClosePopup(); Drawer?.Close();
         }
         void OnView(ViewModel.PlayerView view)
@@ -397,7 +401,7 @@ namespace ABPlayer
         void BuildGrid()
         {
             var scroll=Rect(body,"Video grid"); Grid=scroll.gameObject.AddComponent<OptimizedLoopVerticalScrollRect>();
-            var hitSurface=Surface(scroll,Color.clear,true,null);
+            var hitSurface=HitPlate(scroll);
             hitSurface.raycastPadding=new Vector4(-Style.gridInset,-12f,-Style.gridInset,-12f);
             Grid.recycleCellsInPlace=true; Grid.m_Horizontal=false;
             Grid.m_MovementType=LoopScrollRectBase.MovementType.Clamped; Grid.m_ScrollSensitivity=40;
@@ -411,6 +415,8 @@ namespace ABPlayer
             Grid.content=content; Grid.viewport=area; cells=new Cells(this); Grid.prefabSource=cells; Grid.dataSource=cells;
             Grid.m_OnValueChanged.AddListener(p=>{ if(visible && !InTasks && p.y<.14f && State.Next!="" && !State.Loading && Time.unscaledTime>=nextAppendRetryAt) { autoChainCount=0; Fetch(true); } });
             Grid.onScrollPastEnd=()=>{ if(visible && !InTasks && State.Next!="" && !State.Loading && Time.unscaledTime>=nextAppendRetryAt) { autoChainCount=0; Fetch(true); } };
+            HoverHalo = CardHoverHaloOverlay.Create(() =>
+                visible && !InTasks && !IsPhotoOpen && !HasPopupOpen && !suggestBar && (Drawer == null || !Drawer.IsOpen));
         }
         sealed class Cells : BaseLoopScrollDataSource
         {
@@ -448,6 +454,22 @@ namespace ABPlayer
             holdFrameMat.SetFloat("_Progress",Mathf.Clamp01(progress));
             holdFrameMat.SetFloat("_FillStrength",Mathf.Lerp(0f,.22f,Mathf.Clamp01(progress)));
             return holdFrameMat;
+        }
+        internal Material AvmBackdropMaterial(Material template)
+        {
+            if(!template) return null;
+            if(avmBackdropMat && avmBackdropSource==template) return avmBackdropMat;
+            if(avmBackdropMat) Destroy(avmBackdropMat);
+            avmBackdropSource=template;
+            avmBackdropMat=new Material(template){name="AVM Card Backdrop Rounded"};
+            avmBackdropMat.SetFloat("_Radius",18f);
+            avmBackdropMat.SetFloat("_Feather",1.5f);
+            avmBackdropMat.SetFloat("_UVRectX",0f);
+            avmBackdropMat.SetFloat("_UVRectY",0f);
+            avmBackdropMat.SetFloat("_UVRectW",1f);
+            avmBackdropMat.SetFloat("_UVRectH",1f);
+            avmBackdropMat.SetFloat("_UseUV1Rect",1f);
+            return avmBackdropMat;
         }
         void FillFrameBuckets(Material[] target,string prefix,float w,float h,float pad,float halo,float stroke,float corner)
         {

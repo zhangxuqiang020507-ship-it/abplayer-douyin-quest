@@ -15,7 +15,7 @@ Shader "Hidden/Obsidian Lake/Aurora Sky"
             #pragma vertex vert
             #pragma fragment frag
             #include "LakeCommon.cginc"
-            #define STEPS 24
+            #define STEPS 14
 
             sampler2D _NoiseTex;
             float _AuroraScale, _AuroraBrightness, _AuroraFilmTint, _AuroraAngle, _AuroraClock;
@@ -73,37 +73,45 @@ Shader "Hidden/Obsidian Lake/Aurora Sky"
                 float3 cd = mul((float3x3)_LakeCelestial, d);
                 half3 sky = LakeSkyBase(d) + MilkyWay(cd) * smoothstep(0.0, 0.2, d.y);
 
+                // Compute screen-space gradients outside the horizon branch so quad derivatives stay valid.
                 float s, c;
                 sincos(_AuroraAngle, s, c);
                 float2 flat = d.xz / (d.y + 0.03);
                 float2 sheet = float2(c * flat.x - s * flat.y, s * flat.x + c * flat.y) * _AuroraScale;
                 float2 gx = ddx(sheet), gy = ddy(sheet);
-                half3 aurora = 0;
-                [unroll] for (int k = 0; k < STEPS; k++)
-                {
-                    float f = (k + 0.5) / STEPS;
-                    float h = 1.0 + f * 1.15;
-                    float curtain = Curtain(sheet * h, gx * h, gy * h, _AuroraClock);
-                    half3 tint = lerp(half3(0.06h, 1.0h, 0.42h), half3(0.10h, 0.62h, 0.95h), smoothstep(0.15, 0.6, f));
-                    tint = lerp(tint, half3(0.72h, 0.16h, 0.80h), smoothstep(0.5, 1.0, f));
-                    aurora += tint * (curtain * exp2(-f * 3.2) * smoothstep(0.0, 0.08, f + 0.02));
-                }
-                aurora *= smoothstep(0.0, 0.16, d.y) * _AuroraBrightness * (2.2 / STEPS);
 
-                // One hue rotation for the whole sky, measured from the green base of the
-                // curtains. Mixing colours directly greys out complementary pairs, and a
-                // film hue opposite to green fades the turn out instead of flipping it.
-                float3 film = ToHsv(LakeFilmAverage());
-                float turn = frac(film.x - 0.40 + 0.5) - 0.5;
-                float follow = _AuroraFilmTint * smoothstep(0.08, 0.35, film.y) * smoothstep(0.01, 0.06, film.z)
-                             * (1 - smoothstep(0.32, 0.46, abs(turn)));
-                float3 hsv = ToHsv(aurora);
-                hsv.x = frac(hsv.x + turn * follow);
-                aurora = FromHsv(hsv);
+                half3 aurora = 0;
+                if (d.y > 0.002 && _AuroraBrightness > 0.001)
+                {
+                    [unroll] for (int k = 0; k < STEPS; k++)
+                    {
+                        float f = (k + 0.5) / STEPS;
+                        float h = 1.0 + f * 1.15;
+                        float curtain = Curtain(sheet * h, gx * h, gy * h, _AuroraClock);
+                        half3 tint = lerp(half3(0.06h, 1.0h, 0.42h), half3(0.10h, 0.62h, 0.95h), smoothstep(0.15, 0.6, f));
+                        tint = lerp(tint, half3(0.72h, 0.16h, 0.80h), smoothstep(0.5, 1.0, f));
+                        aurora += tint * (curtain * exp2(-f * 3.2) * smoothstep(0.0, 0.08, f + 0.02));
+                    }
+                    aurora *= smoothstep(0.0, 0.16, d.y) * _AuroraBrightness * (2.2 / STEPS);
+
+                    // One hue rotation for the whole sky, measured from the green base of the
+                    // curtains. Mixing colours directly greys out complementary pairs, and a
+                    // film hue opposite to green fades the turn out instead of flipping it.
+                    if (_AuroraFilmTint > 0.001 && _LakeScreenCenter.w >= 0.5)
+                    {
+                        float3 film = ToHsv(LakeFilmAverage());
+                        float turn = frac(film.x - 0.40 + 0.5) - 0.5;
+                        float follow = _AuroraFilmTint * smoothstep(0.08, 0.35, film.y) * smoothstep(0.01, 0.06, film.z)
+                                     * (1 - smoothstep(0.32, 0.46, abs(turn)));
+                        float3 hsv = ToHsv(aurora);
+                        hsv.x = frac(hsv.x + turn * follow);
+                        aurora = FromHsv(hsv);
+                    }
+                }
 
                 float el = i.uv.y * i.uv.y * 1.5707963;
                 float ridge = LakeRidge(atan2(d.x, d.z));
-                float aa = 3.14159 * max(i.uv.y, 0.02) / 256.0 * 1.5;
+                float aa = 3.14159 * max(i.uv.y, 0.02) / 128.0 * 1.5;
                 half mountain = 1 - smoothstep(ridge - aa, ridge + aa, el);
                 return half4(sky + aurora, mountain);
             }

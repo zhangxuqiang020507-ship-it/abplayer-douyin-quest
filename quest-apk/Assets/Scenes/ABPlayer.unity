@@ -31810,7 +31810,7 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   m_SendPointerHoverToParent: 1
-  _useInitialPressPositionForDrag: 1
+  _useInitialPressPositionForDrag: 0
   _exclusiveMode: 0
 --- !u!114 &1943824152
 MonoBehaviour:

@@ -53,7 +53,11 @@ namespace ABPlayer
             if (!filmActive)
             {
                 ClearFilmGlobals();
-                if (lakeSky) lakeSky.SetRuntimeAtmosphere(auroraScale, 0f);
+                if (lakeSky)
+                {
+                    lakeSky.SetHeadMoving(PassthroughFrostedPanel.IsHeadMovingNow());
+                    lakeSky.SetRuntimeAtmosphere(auroraScale, 0f);
+                }
                 return;
             }
 
@@ -70,7 +74,11 @@ namespace ABPlayer
                 effectiveHalo,
                 Mathf.Max(16, frame.FilmMirrorWidth)));
 
-            if (lakeSky) lakeSky.SetRuntimeAtmosphere(auroraScale, auroraFilmTint);
+            if (lakeSky)
+            {
+                lakeSky.SetHeadMoving(PassthroughFrostedPanel.IsHeadMovingNow());
+                lakeSky.SetRuntimeAtmosphere(auroraScale, auroraFilmTint);
+            }
         }
 
         public override void OnEnvironmentExit()

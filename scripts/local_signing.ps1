@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory, ParameterSetName='Initialize')][switch]$Initialize,
     [Parameter(Mandatory, ParameterSetName='Sign')][switch]$SignApk,
-    [Parameter(Mandatory, ParameterSetName='Sign')][string]$VersionBase
+    [Parameter(Mandatory, ParameterSetName='Sign')][Parameter(Mandatory, ParameterSetName='SignFieldDebug')][string]$VersionBase,
+    [Parameter(Mandatory, ParameterSetName='SignFieldDebug')][switch]$SignFieldDebug
 )
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Local signing requires Windows DPAPI' }
@@ -45,7 +46,7 @@ if ($Initialize) {
     [IO.File]::WriteAllText($protected, $encoded)
     $secret = $null
 }
-if ($Initialize -or $SignApk) {
+if ($Initialize -or $SignApk -or $SignFieldDebug) {
     $password = Get-Content -LiteralPath $protected -Raw | ConvertTo-SecureString
     try {
         $env:ABPLAYER_RELEASE_STORE_PASS = [Net.NetworkCredential]::new('', $password).Password
@@ -59,7 +60,11 @@ if ($Initialize -or $SignApk) {
             $env:ABPLAYER_RELEASE_KEYSTORE = $store
             $env:ABPLAYER_RELEASE_KEY_ALIAS = $alias
             $env:ABPLAYER_RELEASE_CERT_SHA256 = (Get-FileHash -LiteralPath $cert).Hash
-            & "$PSScriptRoot/build_apk.ps1" -Release -VersionBase $VersionBase
+            if ($SignFieldDebug) {
+                & "$PSScriptRoot/build_apk.ps1" -FieldDebug -VersionBase $VersionBase
+            } else {
+                & "$PSScriptRoot/build_apk.ps1" -Release -VersionBase $VersionBase
+            }
         }
     } finally {
         $password.Dispose()
@@ -68,4 +73,4 @@ if ($Initialize -or $SignApk) {
         }
     }
 }
-if (!$SignApk) { (Get-FileHash -LiteralPath $cert).Hash }
+if (!$SignApk -and !$SignFieldDebug) { (Get-FileHash -LiteralPath $cert).Hash }

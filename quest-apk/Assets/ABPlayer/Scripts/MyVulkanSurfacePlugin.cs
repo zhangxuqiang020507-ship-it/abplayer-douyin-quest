@@ -43,6 +43,19 @@ namespace ABPlayer
         public ABPlayer.ReactiveProperty<int> HighestBitrate { get; } = new ABPlayer.ReactiveProperty<int>(0);
         public ABPlayer.ReactiveProperty<int> HighestResolutionWidth { get; } = new ABPlayer.ReactiveProperty<int>(0);
         public ABPlayer.ReactiveProperty<int> HighestResolutionP { get; } = new ABPlayer.ReactiveProperty<int>(0);
+        public int ActiveVideoWidth { get; private set; }
+        public int ActiveVideoHeight { get; private set; }
+        public static bool SupportsOnDevice3DFrameSize(int width, int height)
+        {
+            if (width <= 0 || height <= 0) return true;
+            if (width < 64 || height < 64) return false;
+            long uvW = (width + 1) / 2;
+            long uvH = (height + 1) / 2;
+            long frameBytes = (long)width * height + 2L * uvW * uvH;
+            return (260L * 1024L * 1024L / Math.Max(1L, frameBytes)) >= 8L;
+        }
+        public bool IsOnDevice3DResolutionUnsupported =>
+            IsAndroidPlayer && !SupportsOnDevice3DFrameSize(ActiveVideoWidth, ActiveVideoHeight);
         public ABPlayer.ReactiveProperty<bool> IsPanoMode { get; } = new ABPlayer.ReactiveProperty<bool>(false);
 
         [System.NonSerialized] public string currentTrackedContentId = string.Empty;
@@ -86,6 +99,11 @@ namespace ABPlayer
         public const int FlatOverlayFallbackHeight = 2160;
         private bool flatOverlayFallbackTo3840;
         private double flatSurfaceFallbackDeadline = double.PositiveInfinity;
+        private bool flatUsesMonoHalfRects;
+        private bool flatMonoHalfSentAllowed;
+        private int flatStereoAckEpoch;
+        private bool waitingForFlatStereoPackingAck;
+        private double flatStereoPackingAckDeadline = double.PositiveInfinity;
         public OnDeviceDepthController OnDeviceDepth => onDeviceDepth;
         public bool IsOnDevice3DRequested => onDevice3DRequested;
         public bool OnDevice3DOverlayActive { get; private set; }
@@ -93,6 +111,13 @@ namespace ABPlayer
         private bool onDevice3DOverlayPresenting;
         private bool stereoUpgradeHandoffActive;
         public bool OnDevice3DActive => OnDevice3DOverlayActive || OnDevice3DMeshActive;
+        public static bool ComputeShouldUseFlatMonoHalf(
+            bool isAndroid, bool flatOverlayModeActive, bool isFlatProjection, int stereoLayout,
+            bool onDevice3DRequested, bool onDevice3DOverlayActive, bool onDevice3DExiting,
+            bool stereoUpgradeHandoff, bool secondaryStereoSwitchPending) =>
+            isAndroid && flatOverlayModeActive && isFlatProjection && stereoLayout == 0 &&
+            !onDevice3DRequested && !onDevice3DOverlayActive && !onDevice3DExiting &&
+            !stereoUpgradeHandoff && !secondaryStereoSwitchPending;
         public static bool ComputeOnDevice3DVisuallyActive(
             bool overlayActive, bool meshActive, bool exiting, bool stereoUpgradeHandoff = false) =>
             overlayActive || meshActive || exiting || stereoUpgradeHandoff;
@@ -1081,9 +1106,14 @@ namespace ABPlayer
             }
             if (isFlatOverlayModeActive)
             {
+                SyncFlatMonoHalfState(false);
                 Relighted.Instance?.syncShaderVariable?.Sync();
                 SyncFlatOverlayGeometryParameters(false);
                 SyncFlatOverlayImmersiveParameters(false);
+            }
+            else if (flatMonoHalfSentAllowed || flatUsesMonoHalfRects)
+            {
+                SyncFlatMonoHalfState(false);
             }
         }
 
@@ -1118,6 +1148,7 @@ namespace ABPlayer
                 if (!vr180Preview) AspectRatio.Value = lastNativeAspect;
             }
             SyncStereoLayoutToMaterials();
+            SyncFlatMonoHalfState(false);
             if (_flatOverlay) SetEyeRects(_flatOverlay, new Rect(0, 0, 1, 1));
             if (changed && isFlatOverlayModeActive)
             {
@@ -1134,7 +1165,92 @@ namespace ABPlayer
 
         void SetEyeRects(OVROverlay overlay, Rect dest)
         {
-            overlay.SetSrcDestRects(new Rect(0, 0, .5f, 1), new Rect(.5f, 0, .5f, 1), dest, dest);
+            if (overlay == _flatOverlay && flatUsesMonoHalfRects)
+                overlay.SetSrcDestRects(new Rect(0, 0, .5f, 1), new Rect(0, 0, .5f, 1), dest, dest);
+            else
+                overlay.SetSrcDestRects(new Rect(0, 0, .5f, 1), new Rect(.5f, 0, .5f, 1), dest, dest);
+        }
+
+        bool WantFlatMonoHalf() => ComputeShouldUseFlatMonoHalf(
+            IsAndroidPlayer,
+            isFlatOverlayModeActive,
+            Projection == VideoProjection.Flat,
+            StereoLayout,
+            onDevice3DRequested,
+            OnDevice3DOverlayActive,
+            onDevice3DExiting,
+            stereoUpgradeHandoffActive,
+            switchPending && secondaryLayout != 0);
+
+        internal void SyncFlatMonoHalfState(bool force = false)
+        {
+            if (!IsAndroidPlayer) return;
+            bool wantMonoHalf = WantFlatMonoHalf();
+            if (wantMonoHalf)
+            {
+                waitingForFlatStereoPackingAck = false;
+                flatStereoPackingAckDeadline = double.PositiveInfinity;
+                if (!flatUsesMonoHalfRects)
+                {
+                    flatUsesMonoHalfRects = true;
+                    if (_flatOverlay) SetEyeRects(_flatOverlay, new Rect(0, 0, 1, 1));
+                }
+                if (force || !flatMonoHalfSentAllowed)
+                {
+                    if (CallPlayerApi("SetFlatMonoHalfAllowed", true, flatStereoAckEpoch))
+                        flatMonoHalfSentAllowed = true;
+                }
+                return;
+            }
+
+            if (force || flatMonoHalfSentAllowed || (flatUsesMonoHalfRects && !waitingForFlatStereoPackingAck))
+            {
+                flatStereoAckEpoch++;
+                bool sent = CallPlayerApi("SetFlatMonoHalfAllowed", false, flatStereoAckEpoch);
+                if (sent)
+                {
+                    flatMonoHalfSentAllowed = false;
+                    if (flatUsesMonoHalfRects)
+                    {
+                        waitingForFlatStereoPackingAck = true;
+                        flatStereoPackingAckDeadline = Time.realtimeSinceStartupAsDouble + 0.35;
+                    }
+                }
+                else if (!flatBound)
+                {
+                    flatMonoHalfSentAllowed = false;
+                    waitingForFlatStereoPackingAck = false;
+                    flatStereoPackingAckDeadline = double.PositiveInfinity;
+                    if (flatUsesMonoHalfRects)
+                    {
+                        flatUsesMonoHalfRects = false;
+                        if (_flatOverlay) SetEyeRects(_flatOverlay, new Rect(0, 0, 1, 1));
+                    }
+                }
+            }
+
+            if (waitingForFlatStereoPackingAck && Time.realtimeSinceStartupAsDouble >= flatStereoPackingAckDeadline)
+            {
+                // Keep sampling the valid left half until native GL confirms a full-SBS swap;
+                // never expose an unrendered right half on timeout.
+                flatStereoPackingAckDeadline = Time.realtimeSinceStartupAsDouble + 0.35;
+                CallPlayerApi("SetFlatMonoHalfAllowed", false, flatStereoAckEpoch);
+            }
+        }
+
+        [UnityEngine.Scripting.Preserve]
+        public void OnFlatStereoPackingReady(string payload)
+        {
+            if (!IsAndroidPlayer) return;
+            if (!int.TryParse(payload, out int epoch) || epoch != flatStereoAckEpoch) return;
+            if (WantFlatMonoHalf()) return;
+            waitingForFlatStereoPackingAck = false;
+            flatStereoPackingAckDeadline = double.PositiveInfinity;
+            if (flatUsesMonoHalfRects)
+            {
+                flatUsesMonoHalfRects = false;
+                if (_flatOverlay) SetEyeRects(_flatOverlay, new Rect(0, 0, 1, 1));
+            }
         }
 
         void FallbackFlatOverlayTo3840()
@@ -1144,6 +1260,10 @@ namespace ABPlayer
             if (IsAndroidPlayer && flatOverlayPreset)
             {
                 bool wasVisible = FlatOverlayVisible;
+                flatUsesMonoHalfRects = false;
+                flatMonoHalfSentAllowed = false;
+                waitingForFlatStereoPackingAck = false;
+                flatStereoPackingAckDeadline = double.PositiveInfinity;
                 CallPlayerApi("ClearFlatOVRSurface");
                 if (_flatOverlay)
                 {
@@ -1176,6 +1296,7 @@ namespace ABPlayer
             flatBound = CallPlayerApi("SetFlatOVRSurface", surface);
             if (flatBound) flatSurfaceFallbackDeadline = double.PositiveInfinity;
             if (flatBound && isFlatOverlayModeActive) EnableFlatOverlayMode();
+            SyncFlatMonoHalfState(true);
             ApplyResolutionPaywallFlatAlpha();
         }
 
@@ -1185,6 +1306,7 @@ namespace ABPlayer
             _flatAlphaTarget = (IsPlaying.Value || HasFrame) ? 1f : 0f;
             _flatAlphaSmoothed = _flatAlphaTarget;
             ConfigureFlatSampling();
+            SyncFlatMonoHalfState(false);
             CallPlayerApi("EnableFlatOverlayMode");
         }
 
@@ -1195,6 +1317,7 @@ namespace ABPlayer
             flatFrameReady = false;
             _flatAlphaSmoothed = 0f;
             _flatAlphaTarget = 0f;
+            SyncFlatMonoHalfState(false);
             CallPlayerApi("DisableFlatOverlayMode");
         }
 
@@ -1418,7 +1541,8 @@ namespace ABPlayer
             }
             if (enabled)
             {
-                if (!HasFrame || PlaybackError != null || panoRequested || Projection != VideoProjection.Flat || StereoLayout != 0)
+                if (!HasFrame || PlaybackError != null || panoRequested || Projection != VideoProjection.Flat || StereoLayout != 0 ||
+                    IsOnDevice3DResolutionUnsupported)
                     return false;
                 if (IsAndroidPlayer)
                 {
@@ -1436,6 +1560,7 @@ namespace ABPlayer
                     onDevice3DPausedRetryAt = double.PositiveInfinity;
                     UpdateQuestGpuBoostForOnDevice3D(true);
                     if (flatBound && !isFlatOverlayModeActive) EnableFlatOverlayMode();
+                    SyncFlatMonoHalfState(false);
                     if (!CallPlayerApi("SetOnDevice3DEnabled", true, false, onDeviceDepth.StereoStrength, onDeviceDepth.Convergence))
                     {
                         ForceAbortOnDevice3D();
@@ -1848,6 +1973,31 @@ namespace ABPlayer
         {
             if (!TryReadUpdate(bitrateStr, out bitrateStr)) return;
             if (int.TryParse(bitrateStr, out int br)) HighestBitrate.Value = br;
+        }
+
+        [UnityEngine.Scripting.Preserve]
+        public void OnVideoDimensionsChanged(string dimsStr)
+        {
+            if (!TryReadUpdate(dimsStr, out dimsStr) || string.IsNullOrEmpty(dimsStr)) return;
+            var parts = dimsStr.Split('x', 'X');
+            if (parts.Length != 2 || !int.TryParse(parts[0], out int w) || !int.TryParse(parts[1], out int h)) return;
+            if (w <= 0 || h <= 0) return;
+            bool wasUnsupported = IsOnDevice3DResolutionUnsupported;
+            ActiveVideoWidth = w;
+            ActiveVideoHeight = h;
+            bool nowUnsupported = IsOnDevice3DResolutionUnsupported;
+            if (nowUnsupported && (onDevice3DRequested || OnDevice3DOverlayActive))
+            {
+                string detail = $"video too large for frame sync: {w}x{h}";
+                Debug.LogWarning($"[OnDeviceDepth] Disabling on-device 3D for unsupported video size: {w}x{h}");
+                ForceAbortOnDevice3D();
+                onDeviceDepth?.SyncAndroidNativeState(false, false, "None", "None", detail);
+            }
+            if (wasUnsupported != nowUnsupported)
+            {
+                OnDevice3DStateChanged?.Invoke();
+                FormatChanged?.Invoke();
+            }
         }
 
         [UnityEngine.Scripting.Preserve]

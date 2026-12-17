@@ -6,6 +6,11 @@ using UnityEngine.UI;
 
 namespace ABPlayer
 {
+    internal sealed class EmptyRaycastGraphic : Image
+    {
+        protected override void OnPopulateMesh(VertexHelper vh) => vh.Clear();
+    }
+
     internal static class CatalogWidgets
     {
         public static RectTransform Rect(Transform parent, string name)
@@ -22,6 +27,14 @@ namespace ABPlayer
         public static void Stretch(RectTransform rect)
         {
             rect.anchorMin = Vector2.zero; rect.anchorMax = Vector2.one; rect.offsetMin = rect.offsetMax = Vector2.zero;
+        }
+        public static EmptyRaycastGraphic HitPlate(RectTransform rect)
+        {
+            var plate = rect.gameObject.AddComponent<EmptyRaycastGraphic>();
+            plate.color = Color.clear;
+            plate.raycastTarget = true;
+            plate.canvasRenderer.cullTransparentMesh = false;
+            return plate;
         }
         public static Image Surface(RectTransform rect, Color color, bool hit = true, Sprite sprite = null)
         {
@@ -260,22 +273,24 @@ namespace ABPlayer
         static readonly int UvRectYId = Shader.PropertyToID("_UVRectY");
         static readonly int UvRectWId = Shader.PropertyToID("_UVRectW");
         static readonly int UvRectHId = Shader.PropertyToID("_UVRectH");
+        static readonly int UseUv1RectId = Shader.PropertyToID("_UseUV1Rect");
 
         RawImage raw;
         Material instance;
         Material source;
         Material lastRenderedMat;
         bool syncPending;
-        float radius = 16f, feather = 1.5f;
+        float radius = 16f, feather = 1.5f, verticalBias = 0.72f;
         Vector4 lastKey;
 
-        public void Bind(RawImage target, Material template, float cornerRadius, float featherPx = 1.5f)
+        public void Bind(RawImage target, Material template, float cornerRadius, float featherPx = 1.5f, float verticalAnchor = 0.72f)
         {
             if (raw && raw != target) raw.UnregisterDirtyMaterialCallback(ScheduleSync);
             if (raw != target) target.RegisterDirtyMaterialCallback(ScheduleSync);
             raw = target;
             radius = cornerRadius;
             feather = featherPx;
+            verticalBias = verticalAnchor;
             if (instance && source != template) { Destroy(instance); instance = null; }
             source = template;
             if (template)
@@ -327,7 +342,7 @@ namespace ABPlayer
             if (tex && !Mathf.Approximately(targetAspect, texAspect))
             {
                 if (texAspect > targetAspect) { uw = targetAspect / texAspect; ux = (1f - uw) * 0.5f; }
-                else { uh = texAspect / targetAspect; uy = (1f - uh) * 0.72f; }
+                else { uh = texAspect / targetAspect; uy = (1f - uh) * verticalBias; }
             }
             Apply(instance, r.width * 0.5f, r.height * 0.5f, ux, uy, uw, uh);
             // UGUI Mask clones `instance` via StencilMaterial.Add; mirror live crop uniforms onto the
@@ -345,6 +360,7 @@ namespace ABPlayer
             mat.SetFloat(UvRectYId, uy);
             mat.SetFloat(UvRectWId, uw);
             mat.SetFloat(UvRectHId, uh);
+            mat.SetFloat(UseUv1RectId, 0f);
         }
     }
 }

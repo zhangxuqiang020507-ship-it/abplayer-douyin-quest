@@ -109,7 +109,8 @@ Shader "Obsidian Lake/Lake Floor"
                              + (tex2D(_RippleTex, xz * 0.83 + t * float2(-0.015, 0.026)).xy * 2 - 1) * 0.4;
                 float bump = lerp(_StoneBump, _WaterBump, water);
                 slope *= bump;
-                slope += DropRings(xz, t) * (water * _DropStrength * saturate(1.6 - dist / 16.0));
+                if (water > 0.5h && _DropStrength > 0.001 && dist < 25.6)
+                    slope += DropRings(xz, t) * (_DropStrength * saturate(1.6 - dist * 0.0625));
                 // One drop below the screen. Distort both the sky and the film reflection
                 // using the water normal, with no billboard or extra transparent pass.
                 if (_LakeArrival > 0.0 && _LakeArrival < 1.0)
@@ -135,38 +136,55 @@ Shader "Obsidian Lake/Lake Floor"
                 float pixel = length(fwidth(R));
                 float cosT = saturate(-dot(V, N));
                 float F0 = lerp(0.045, 0.02, water);
-                float fres = F0 + (1 - F0) * pow(1 - cosT, 5);
+                float omc = 1 - cosT;
+                float omc2 = omc * omc;
+                float fres = F0 + (1 - F0) * (omc2 * omc2 * omc);
                 fres = lerp(fres, 1, lerp(_StoneMirror, _WaterMirror, water));
                 float rough = lerp(_StoneRough, _WaterRough, water);
 
-                half3 reflection = LakeSkyReflection(R, log2(max(1.0, rough * 163.0)));
-                reflection += LakeStars(mul((float3x3)_LakeCelestial, R), max(pixel, rough), t) * smoothstep(0.0, 0.1, R.y);
-                // The film gets its own, much rougher normal so text and detail
-                // dissolve into moving colour; the sky keeps the calmer one.
-                float boost = lerp(1.0, _FilmRipple, water);
-                float2 filmSlope = (across + sight * (along * lerp(1.0, _FilmAlongView, water))) * boost;
-                float3 Nf = normalize(baseNormal + float3(filmSlope.x, 0, filmSlope.y) * flat);
-                float3 Rf = reflect(V, Nf);
-                Rf = flat > 0.5 ? normalize(float3(Rf.x, max(Rf.y, 0.002), Rf.z)) : Rf;
-                float slopeSize = length(filmSlope);
-                float filmSpread = rough + water * (_FilmBlur + slopeSize * _FilmSlopeBlur + dist * 0.002);
-                float streak = water * _FilmStretch * (0.5 + slopeSize / max(bump * boost, 1e-3));
-                half4 film = LakeScreenAlongRay(i.world, Rf, filmSpread, water * _FilmMinLod, streak, 0.006 + water * _FilmEdge);
-                // Facets tilted toward the screen catch it; the rest go dark.
-                half glint = saturate(0.5h + 0.9h * along / max(bump, 1e-3));
-                glint = lerp(1.0h, glint * glint * 2.0h, _FilmGlint * water);
-                half cover = film.a * lerp(1.0h, _FilmCover, water);
-                reflection = reflection * (1 - cover) + film.rgb * (lerp(1.0h, _FilmReflect, water) * glint);
+                half3 reflection = LakeSkyReflection(R, log2(max(1.0, rough * 81.5)));
+                if (R.y > 0.005)
+                    reflection += LakeStarsReflection(mul((float3x3)_LakeCelestial, R), max(pixel, rough), t) * smoothstep(0.0, 0.1, R.y);
+                half3 filmAvg = LakeFilmAverage();
+                if (_LakeScreenCenter.w >= 0.5)
+                {
+                    // The film gets its own, much rougher normal so text and detail
+                    // dissolve into moving colour; the sky keeps the calmer one.
+                    float boost = lerp(1.0, _FilmRipple, water);
+                    float2 filmSlope = (across + sight * (along * lerp(1.0, _FilmAlongView, water))) * boost;
+                    float3 Nf = normalize(baseNormal + float3(filmSlope.x, 0, filmSlope.y) * flat);
+                    float3 Rf = reflect(V, Nf);
+                    Rf = flat > 0.5 ? normalize(float3(Rf.x, max(Rf.y, 0.002), Rf.z)) : Rf;
+                    float slopeSize = length(filmSlope);
+                    float filmSpread = rough + water * (_FilmBlur + slopeSize * _FilmSlopeBlur + dist * 0.002);
+                    float streak = water * _FilmStretch * (0.5 + slopeSize / max(bump * boost, 1e-3));
+                    half4 film = LakeScreenAlongRayWithAvg(i.world, Rf, filmSpread, water * _FilmMinLod, streak, 0.006 + water * _FilmEdge, filmAvg);
+                    // Facets tilted toward the screen catch it; the rest go dark.
+                    half glint = saturate(0.5h + 0.9h * along / max(bump, 1e-3));
+                    glint = lerp(1.0h, glint * glint * 2.0h, _FilmGlint * water);
+                    half cover = film.a * lerp(1.0h, _FilmCover, water);
+                    reflection = reflection * (1 - cover) + film.rgb * (lerp(1.0h, _FilmReflect, water) * glint);
+                }
 
-                half veins = tex2D(_NoiseTex, xz * 0.37).a;
-                half3 stone = lerp(half3(0.004h, 0.004h, 0.006h), half3(0.022h, 0.017h, 0.030h), veins);
-                half3 body = lerp(stone, half3(0.0012h, 0.0022h, 0.0030h), water);
-                half3 light = LakeFilmIrradiance(i.world, N) + half3(0.02h, 0.03h, 0.04h);
+                float2 stoneUv = xz * 0.37;
+                float2 stoneGx = ddx(stoneUv);
+                float2 stoneGy = ddy(stoneUv);
+                half3 body = half3(0.0012h, 0.0022h, 0.0030h);
+                if (water < 0.5h)
+                {
+                    half veins = tex2Dgrad(_NoiseTex, stoneUv, stoneGx, stoneGy).a;
+                    body = lerp(half3(0.004h, 0.004h, 0.006h), half3(0.022h, 0.017h, 0.030h), veins);
+                }
+                half3 light = LakeFilmIrradianceWithAvg(i.world, N, filmAvg) + half3(0.02h, 0.03h, 0.04h);
                 half3 color = body * light * (1 - fres) + reflection * fres;
 
                 half rim = (1 - water) * flat * smoothstep(_PlatformRadius - 0.04, _PlatformRadius - 0.015, length(xz));
-                half3 rimColor = lerp(_RimColor.rgb, LakeFilmAverage() * 0.8h, _RimFilm * _LakeScreenCenter.w);
-                return half4(color + rim * rimColor, 1);
+                if (rim > 0.001h)
+                {
+                    half3 rimColor = lerp(_RimColor.rgb, filmAvg * 0.8h, _RimFilm * _LakeScreenCenter.w);
+                    color += rim * rimColor;
+                }
+                return half4(color, 1);
             }
             ENDCG
         }

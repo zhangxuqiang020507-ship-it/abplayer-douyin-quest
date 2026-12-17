@@ -2,6 +2,7 @@ Shader "Mist Meadow Wheat/Morning Valley Mist"
 {
     Properties
     {
+        [NoScaleOffset] _FieldNoise ("Field noise", 2D) = "gray" {}
         _Opacity ("Drifting morning mist", Range(0, 1)) = 0.24
         _DriftSpeed ("Mist drift speed", Range(0, 2)) = 0.85
     }
@@ -22,6 +23,7 @@ Shader "Mist Meadow Wheat/Morning Valley Mist"
             #include "WheatAtmosphere.cginc"
 
             half _Opacity, _DriftSpeed;
+            sampler2D _FieldNoise;
 
             struct Vertex
             {
@@ -57,7 +59,10 @@ Shader "Mist Meadow Wheat/Morning Valley Mist"
                 float3 eye = WheatLocalEye();
                 float3 ray = normalize(v.vertex.xyz - eye);
                 float sunDot = saturate(dot(ray, WheatSunDir()));
-                half3 mistCol = lerp(WheatSRGB(0.84h, 0.90h, 0.90h), WheatSRGB(0.99h, 0.95h, 0.82h), pow(sunDot, 2.2h) * 0.65h + 0.15h);
+                half3 mistCol = lerp(
+                    WHEAT_SRGB(0.84h, 0.90h, 0.90h, 0.6814h, 0.7931h, 0.7931h),
+                    WHEAT_SRGB(0.99h, 0.95h, 0.82h, 0.9781h, 0.8933h, 0.6462h),
+                    (half)(sunDot * sunDot * 0.65 + 0.15));
                 o.light = half4(mistCol, v.color.g * WheatFogScale());
                 return o;
             }
@@ -65,12 +70,13 @@ Shader "Mist Meadow Wheat/Morning Valley Mist"
             half4 frag(Raster i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
-                float n1 = WheatFbm2(i.bank.xy);
-                float n2 = WheatNoise2D(i.bank.xy * 2.4 + float2(4.2, -1.7));
-                half wisps = smoothstep(0.28, 0.82, n1 * 0.72 + n2 * 0.28);
+                half n1 = tex2D(_FieldNoise, i.bank.xy * .21).r;
+                half wisps = smoothstep(0.28, 0.82, n1);
                 half vertical = sin(saturate(i.bank.z) * 3.1415926);
                 half alpha = saturate(wisps * vertical * vertical * i.light.a * _Opacity);
-                half3 mistCol = WheatApplyRuntimeAtmosphere(i.light.rgb) + WheatFilmMistLight(i.worldPos, normalize(i.worldPos - _WorldSpaceCameraPos));
+                half3 mistCol = WheatApplyRuntimeAtmosphere(i.light.rgb);
+                if (_WheatScreenCenter.w > 0.001)
+                    mistCol += WheatFilmMistLight(i.worldPos, normalize(i.worldPos - _WorldSpaceCameraPos));
                 return half4(WheatSoftClamp(mistCol), alpha);
             }
             ENDCG

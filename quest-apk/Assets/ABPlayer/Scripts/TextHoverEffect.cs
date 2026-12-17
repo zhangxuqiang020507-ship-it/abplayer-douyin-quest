@@ -32,8 +32,13 @@ namespace ABPlayer
         public void OnPointerEnter(PointerEventData _) => SetHover(true);
         public void OnPointerExit(PointerEventData _) => SetHover(false);
 
+        static bool SameColor(Color a, Color b) =>
+            Mathf.Abs(a.r - b.r) <= 1e-4f && Mathf.Abs(a.g - b.g) <= 1e-4f &&
+            Mathf.Abs(a.b - b.b) <= 1e-4f && Mathf.Abs(a.a - b.a) <= 1e-4f;
+
         void SetHover(bool hovered)
         {
+            if (isHovering == hovered) return;
             isHovering = hovered;
             FadeColor();
         }
@@ -42,11 +47,18 @@ namespace ABPlayer
         {
             if (!targetText) return;
             Color from = targetText.color, to = TargetColor;
-            colorTween.Play(this, fadeDuration, t => targetText.color = Color.Lerp(from, to, t));
+            if (SameColor(from, to))
+            {
+                colorTween.Stop(this);
+                return;
+            }
+            float dur = PassthroughFrostedPanel.IsHeadMovingNow() ? 0f : fadeDuration;
+            colorTween.Play(this, dur, t => targetText.color = Color.Lerp(from, to, t));
         }
 
         public void SetSelected(bool selected)
         {
+            if (supportSelection && isSelected == selected) return;
             supportSelection = true;
             isSelected = selected;
             FadeColor();
@@ -55,7 +67,7 @@ namespace ABPlayer
         public void RefreshVisual()
         {
             colorTween.Stop(this);
-            if (targetText) targetText.color = TargetColor;
+            if (targetText && !SameColor(targetText.color, TargetColor)) targetText.color = TargetColor;
         }
     }
 }

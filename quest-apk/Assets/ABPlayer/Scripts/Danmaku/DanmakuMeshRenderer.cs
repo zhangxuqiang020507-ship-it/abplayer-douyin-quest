@@ -986,6 +986,287 @@ namespace ABPlayer
                 return;
             }
 
+            float totalSpanX = (innerEdgeOffsetMeters + wingWidthMeters) * 2f + 0.5f;
+            var meshBounds = curved
+                ? new Bounds(new Vector3(0f, 0.2f, PanoRadiusMeters), new Vector3(5.5f, 3.0f, 3.0f))
+                : new Bounds(Vector3.zero, new Vector3(totalSpanX, wingHeightMeters * 2f + 0.8f, 0.8f));
+            UploadTextMesh(meshBounds);
+
+            if (bubbleMesh)
+            {
+                bubbleMesh.Clear();
+                if (bubbleVertices.Count > 0 && bubbleMaterial)
+                {
+                    bubbleMesh.SetVertices(bubbleVertices);
+                    bubbleMesh.SetUVs(0, bubbleUvs);
+                    bubbleMesh.SetColors(bubbleColors);
+                    bubbleMesh.SetTriangles(bubbleIndices, 0, false);
+                    bubbleMesh.bounds = meshBounds;
+                    if (bubbleObject && !bubbleObject.activeSelf) bubbleObject.SetActive(true);
+                }
+                else if (bubbleObject && bubbleObject.activeSelf)
+                {
+                    bubbleObject.SetActive(false);
+                }
+            }
+            SetVisible(true);
+        }
+
+        /// <summary>
+        /// Rebuilds single-mesh SDF geometry for classic Z-floated overlay danmaku
+        /// (horizontal scroll + centered top/bottom fixed, zero bubble backing, CPU-clipped to exact horizontal bounds)
+        /// on either a flat screen-parallel plane or a forward curved pano arc.
+        /// </summary>
+        public void RebuildOverlayMesh(
+            IReadOnlyList<ActiveDanmaku> items,
+            int laneCount,
+            float bandWidthMeters,
+            float lanePitchMeters,
+            float baseRowHeightMeters,
+            float topYOffsetMeters,
+            bool curved,
+            float panoRadiusMeters = PanoRadiusMeters,
+            float panoHalfAzimuthDeg = 36f,
+            float panoMinElevDeg = 0f,
+            float panoMaxElevDeg = 24f)
+        {
+            if (items == null || items.Count == 0 || laneCount <= 0 ||
+                bandWidthMeters <= 1e-4f || lanePitchMeters <= 1e-4f || baseRowHeightMeters <= 1e-4f)
+            {
+                ClearMesh();
+                return;
+            }
+
+            EnsureFontsLoaded();
+            if (!primaryMaterial && !fallbackMaterial)
+            {
+                ClearMesh();
+                return;
+            }
+            SyncAtlasReferences();
+
+            vertices.Clear();
+            normals.Clear();
+            uv0s.Clear();
+            colors.Clear();
+            indicesSub0.Clear();
+            indicesSub1.Clear();
+
+            // Classic overlay mode renders outlined text only (zero bubble quads / draw calls).
+            if (bubbleMesh && bubbleVertices.Count > 0)
+                bubbleMesh.Clear();
+            bubbleVertices.Clear();
+            bubbleUvs.Clear();
+            bubbleColors.Clear();
+            bubbleIndices.Clear();
+            if (bubbleObject && bubbleObject.activeSelf)
+                bubbleObject.SetActive(false);
+
+            float halfBandW = bandWidthMeters * 0.5f;
+            float clipMinX = -halfBandW;
+            float clipMaxX = halfBandW;
+            float edgeFadeW = Mathf.Max(0.015f, bandWidthMeters * 0.025f);
+            float bandHeightMeters = Mathf.Max(lanePitchMeters, laneCount * lanePitchMeters);
+            float bottomYOffsetMeters = topYOffsetMeters - bandHeightMeters;
+
+            float halfAzRad = panoHalfAzimuthDeg * Mathf.Deg2Rad;
+            float minElevRad = panoMinElevDeg * Mathf.Deg2Rad;
+            float maxElevRad = panoMaxElevDeg * Mathf.Deg2Rad;
+            float elevSpanRad = Mathf.Max(0.08f, maxElevRad - minElevRad);
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (item == null || string.IsNullOrEmpty(item.Text) || item.Alpha <= 0.01f)
+                    continue;
+
+                float glyphH = ComputeGlyphHeightMeters(baseRowHeightMeters, item.FontSize);
+                float laneCenterY = topYOffsetMeters - (item.LaneIndex + 0.5f) * lanePitchMeters;
+                float baselineY = laneCenterY - glyphH * 0.34f;
+
+                float cursorX;
+                if (item.IsScroll)
+                {
+                    cursorX = (item.X - 0.5f) * bandWidthMeters;
+                }
+                else
+                {
+                    float measuredW = MeasureRawTextMeters(item.Text, glyphH);
+                    cursorX = -measuredW * 0.5f;
+                }
+
+                float itemAlpha = Mathf.Clamp01(item.Alpha);
+                string text = item.Text;
+                for (int c = 0; c < text.Length; c++)
+                {
+                    char ch = text[c];
+                    if (ch == '\r' || ch == '\n') continue;
+                    EmitOverlayGlyphQuad(
+                        ch, ref cursorX, baselineY, glyphH,
+                        item.Color, itemAlpha,
+                        clipMinX, clipMaxX, edgeFadeW,
+                        curved, halfBandW, bottomYOffsetMeters, bandHeightMeters,
+                        panoRadiusMeters, halfAzRad, minElevRad, elevSpanRad);
+                }
+            }
+
+            if (vertices.Count == 0)
+            {
+                ClearMesh();
+                return;
+            }
+
+            var meshBounds = curved
+                ? new Bounds(new Vector3(0f, 0.2f, panoRadiusMeters), new Vector3(5.5f, 3.2f, 3.2f))
+                : new Bounds(
+                    new Vector3(0f, topYOffsetMeters - bandHeightMeters * 0.5f, 0f),
+                    new Vector3(bandWidthMeters + 0.4f, bandHeightMeters + 0.4f, 0.4f));
+            UploadTextMesh(meshBounds);
+            SetVisible(true);
+        }
+
+        void EmitOverlayGlyphQuad(
+            char ch,
+            ref float cursorX,
+            float baselineY,
+            float glyphHeightMeters,
+            Color32 baseRgb,
+            float itemAlpha,
+            float clipMinX,
+            float clipMaxX,
+            float edgeFadeW,
+            bool curved,
+            float halfBandW,
+            float bottomYOffsetMeters,
+            float bandHeightMeters,
+            float panoRadiusMeters,
+            float halfAzRad,
+            float minElevRad,
+            float elevSpanRad)
+        {
+            if (ch == ' ' || ch == '\t')
+            {
+                cursorX += glyphHeightMeters * 0.34f;
+                return;
+            }
+            if (!TryResolveGlyph(ch, out int submesh, out var font, out var glyph))
+            {
+                cursorX += glyphHeightMeters * (ch <= 0x7F ? 0.56f : 1.0f);
+                return;
+            }
+
+            float ptSize = Mathf.Max(1f, font.faceInfo.pointSize);
+            float scale = glyphHeightMeters / ptSize;
+            var metrics = glyph.metrics;
+            var rect = glyph.glyphRect;
+            float advance = metrics.horizontalAdvance * scale;
+            if (rect.width <= 0 || rect.height <= 0)
+            {
+                cursorX += advance;
+                return;
+            }
+
+            float padTexels = Mathf.Min(font.atlasPadding * 0.60f, 2.2f);
+            float padWorld = padTexels * scale;
+            float x0 = cursorX + metrics.horizontalBearingX * scale - padWorld;
+            float x1 = x0 + metrics.width * scale + padWorld * 2f;
+            float y1 = baselineY + metrics.horizontalBearingY * scale + padWorld;
+            float y0 = y1 - metrics.height * scale - padWorld * 2f;
+            cursorX += advance;
+
+            // Exact horizontal clip against screen/arc boundaries (0 extra shader variants).
+            if (x1 <= clipMinX || x0 >= clipMaxX || x1 <= x0 + 1e-6f)
+                return;
+
+            float invAtlasW = 1f / Mathf.Max(1, font.atlasWidth);
+            float invAtlasH = 1f / Mathf.Max(1, font.atlasHeight);
+            float u0 = Mathf.Clamp01((rect.x - padTexels) * invAtlasW);
+            float v0 = Mathf.Clamp01((rect.y - padTexels) * invAtlasH);
+            float u1 = Mathf.Clamp01((rect.x + rect.width + padTexels) * invAtlasW);
+            float v1 = Mathf.Clamp01((rect.y + rect.height + padTexels) * invAtlasH);
+
+            float origSpanX = x1 - x0;
+            if (x0 < clipMinX)
+            {
+                float t = (clipMinX - x0) / origSpanX;
+                u0 = Mathf.Lerp(u0, u1, t);
+                x0 = clipMinX;
+            }
+            if (x1 > clipMaxX)
+            {
+                float t = (clipMaxX - x0) / Mathf.Max(1e-6f, x1 - x0);
+                u1 = Mathf.Lerp(u0, u1, t);
+                x1 = clipMaxX;
+            }
+
+            // Soft horizontal edge feathering so scrolling glyphs enter/exit cleanly.
+            float midX = 0.5f * (x0 + x1);
+            float edgeDist = Mathf.Min(midX - clipMinX, clipMaxX - midX);
+            float edgeAlpha = edgeFadeW > 1e-4f ? Mathf.Clamp01(edgeDist / edgeFadeW) : 1f;
+            byte alphaByte = (byte)Mathf.Clamp(Mathf.RoundToInt(itemAlpha * edgeAlpha * 255f), 0, 255);
+            if (alphaByte <= 2) return;
+
+            var col = new Color32(baseRgb.r, baseRgb.g, baseRgb.b, alphaByte);
+            int baseVert = vertices.Count;
+            if (!curved)
+            {
+                vertices.Add(new Vector3(x0, y0, 0f));
+                vertices.Add(new Vector3(x0, y1, 0f));
+                vertices.Add(new Vector3(x1, y1, 0f));
+                vertices.Add(new Vector3(x1, y0, 0f));
+
+                var n = new Vector3(0f, 0f, -1f);
+                normals.Add(n);
+                normals.Add(n);
+                normals.Add(n);
+                normals.Add(n);
+            }
+            else
+            {
+                float invHalfW = 1f / Mathf.Max(1e-4f, halfBandW);
+                float theta0 = Mathf.Clamp(x0 * invHalfW, -1f, 1f) * halfAzRad;
+                float theta1 = Mathf.Clamp(x1 * invHalfW, -1f, 1f) * halfAzRad;
+                float invBandH = 1f / Mathf.Max(0.05f, bandHeightMeters);
+                float phi0 = minElevRad + (y0 - bottomYOffsetMeters) * invBandH * elevSpanRad;
+                float phi1 = minElevRad + (y1 - bottomYOffsetMeters) * invBandH * elevSpanRad;
+
+                Vector3 pBL = ArcPoint(panoRadiusMeters, theta0, phi0);
+                Vector3 pTL = ArcPoint(panoRadiusMeters, theta0, phi1);
+                Vector3 pTR = ArcPoint(panoRadiusMeters, theta1, phi1);
+                Vector3 pBR = ArcPoint(panoRadiusMeters, theta1, phi0);
+
+                vertices.Add(pBL);
+                vertices.Add(pTL);
+                vertices.Add(pTR);
+                vertices.Add(pBR);
+
+                normals.Add(-pBL.normalized);
+                normals.Add(-pTL.normalized);
+                normals.Add(-pTR.normalized);
+                normals.Add(-pBR.normalized);
+            }
+
+            uv0s.Add(new Vector4(u0, v0, 0f, scale));
+            uv0s.Add(new Vector4(u0, v1, 0f, scale));
+            uv0s.Add(new Vector4(u1, v1, 0f, scale));
+            uv0s.Add(new Vector4(u1, v0, 0f, scale));
+
+            colors.Add(col);
+            colors.Add(col);
+            colors.Add(col);
+            colors.Add(col);
+
+            var triList = submesh == 0 ? indicesSub0 : indicesSub1;
+            triList.Add(baseVert);
+            triList.Add(baseVert + 1);
+            triList.Add(baseVert + 2);
+            triList.Add(baseVert);
+            triList.Add(baseVert + 2);
+            triList.Add(baseVert + 3);
+        }
+
+        void UploadTextMesh(Bounds meshBounds)
+        {
             mesh.Clear();
             mesh.SetVertices(vertices);
             mesh.SetNormals(normals);
@@ -1026,30 +1307,7 @@ namespace ABPlayer
                 }
             }
 
-            float totalSpanX = (innerEdgeOffsetMeters + wingWidthMeters) * 2f + 0.5f;
-            var meshBounds = curved
-                ? new Bounds(new Vector3(0f, 0.2f, PanoRadiusMeters), new Vector3(5.5f, 3.0f, 3.0f))
-                : new Bounds(Vector3.zero, new Vector3(totalSpanX, wingHeightMeters * 2f + 0.8f, 0.8f));
             mesh.bounds = meshBounds;
-
-            if (bubbleMesh)
-            {
-                bubbleMesh.Clear();
-                if (bubbleVertices.Count > 0 && bubbleMaterial)
-                {
-                    bubbleMesh.SetVertices(bubbleVertices);
-                    bubbleMesh.SetUVs(0, bubbleUvs);
-                    bubbleMesh.SetColors(bubbleColors);
-                    bubbleMesh.SetTriangles(bubbleIndices, 0, false);
-                    bubbleMesh.bounds = meshBounds;
-                    if (bubbleObject && !bubbleObject.activeSelf) bubbleObject.SetActive(true);
-                }
-                else if (bubbleObject && bubbleObject.activeSelf)
-                {
-                    bubbleObject.SetActive(false);
-                }
-            }
-            SetVisible(true);
         }
 
         static Vector3 MapWingPoint(bool rightWing, float innerEdgeOffset, float localX, float y, float cosCant, float sinCant)

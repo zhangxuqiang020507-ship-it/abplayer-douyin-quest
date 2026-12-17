@@ -21,6 +21,12 @@ namespace ABPlayer
         MyVulkanSurfacePlugin player;
         PassThroughRelight relight;
         string lightingSession;
+        Texture lastVideoTexture;
+        int lastNativeBuffers = -1;
+        int lastStereoLayout = -1;
+        long lastDesktopPosMs = long.MinValue;
+        float nextDesktopSampleAt;
+        bool upstreamInitialized, pendingSmooth32, pendingDoubleSmooth32;
         bool glowBlendInitialized;
         bool lastGlowRoomWindows;
 
@@ -62,19 +68,65 @@ namespace ABPlayer
                 if (glow) glow.enabled = false;
                 return;
             }
-            if (!previous.IsCreated()) previous.Create();
-            if (!filtered.IsCreated()) filtered.Create();
-            if (lightingSession != player.currentTrackedPlaySessionId)
+            bool historyRecreated = EnsureCreated(previous) | EnsureCreated(filtered);
+            bool rtRecreated = historyRecreated
+                | EnsureCreated(near)
+                | EnsureCreated(scene.smooth32Texture)
+                | EnsureCreated(scene.doubleSmooth32Texture);
+            bool sessionChanged = lightingSession != player.currentTrackedPlaySessionId;
+            if (sessionChanged || historyRecreated)
             {
-                // The external texture can keep the same native pointer across selections.
-                // Fade in cleanly from black instead of mixing the previous clip or snapping hard.
+                // The external texture can keep the same native pointer across selections,
+                // and recreated history RTs start with undefined contents. Clear them to black.
                 lightingSession = player.currentTrackedPlaySessionId;
                 Graphics.Blit(Texture2D.blackTexture, previous);
                 Graphics.Blit(Texture2D.blackTexture, filtered);
+                upstreamInitialized = false;
+                pendingSmooth32 = false;
+                pendingDoubleSmooth32 = false;
+                lastVideoTexture = null;
+                lastNativeBuffers = -1;
+                lastStereoLayout = -1;
+                lastDesktopPosMs = long.MinValue;
+                nextDesktopSampleAt = 0f;
             }
-            UpdateTexture(near);
-            UpdateTexture(scene.smooth32Texture);
-            UpdateTexture(scene.doubleSmooth32Texture);
+            bool textureChanged = lastVideoTexture != player.VideoTexture;
+            bool sourceDirty = PassThroughRelight.ShouldRefreshVideoLighting(
+                Application.platform == RuntimePlatform.Android,
+                rtRecreated,
+                upstreamInitialized,
+                sessionChanged || textureChanged,
+                player.StereoLayout, lastStereoLayout,
+                player.NativeBuffersThisSelection, lastNativeBuffers,
+                player.IsPlaying.Value, player.PositionMs, lastDesktopPosMs,
+                Time.unscaledTime, nextDesktopSampleAt);
+            bool runSmooth32 = pendingSmooth32;
+            bool runDoubleSmooth32 = pendingDoubleSmooth32;
+            pendingSmooth32 = false;
+            pendingDoubleSmooth32 = false;
+            if (runDoubleSmooth32)
+                scene.doubleSmooth32Texture.Update();
+            if (runSmooth32)
+            {
+                scene.smooth32Texture.Update();
+                pendingDoubleSmooth32 = true;
+            }
+            if (sourceDirty)
+            {
+                near.Update();
+                if (rtRecreated || !upstreamInitialized)
+                {
+                    scene.smooth32Texture.Update();
+                    scene.doubleSmooth32Texture.Update();
+                }
+                pendingSmooth32 = true;
+                upstreamInitialized = true;
+                lastVideoTexture = player.VideoTexture;
+                lastNativeBuffers = player.NativeBuffersThisSelection;
+                lastStereoLayout = player.StereoLayout;
+                lastDesktopPosMs = player.PositionMs;
+                nextDesktopSampleAt = Time.unscaledTime + PassThroughRelight.LightingSampleIntervalSeconds;
+            }
             if ((Time.frameCount & 1) == 0) filtered.Update();
             else Graphics.Blit(filtered, previous);
             // Keep filteredSmooth32Texture alive in virtual environments and when 2D feathering is suppressed
@@ -115,10 +167,11 @@ namespace ABPlayer
             }
         }
 
-        static void UpdateTexture(CustomRenderTexture texture)
+        static bool EnsureCreated(CustomRenderTexture texture)
         {
-            if (!texture.IsCreated()) texture.Create();
-            texture.Update();
+            if (texture.IsCreated()) return false;
+            texture.Create();
+            return true;
         }
     }
 }

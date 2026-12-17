@@ -1610,6 +1610,12 @@ public final class PlayerAPI implements VideoOutput.Events {
             UnityPlayer.UnitySendMessage(receiver, "OnNativeDepthStateChanged", payload);
         });
     }
+    @Override public void flatStereoPackingReady(int epoch) {
+        main.post(() -> {
+            if (receiver == null || receiver.isEmpty()) return;
+            UnityPlayer.UnitySendMessage(receiver, "OnFlatStereoPackingReady", Integer.toString(epoch));
+        });
+    }
     private void handlePresented(VideoOutput.Input i, boolean spherical, boolean unityOnly, long pts, boolean switched) {
             if (switched && spare != null && spare.input == i) {
                 main.removeCallbacks(syncTick);
@@ -1697,6 +1703,7 @@ public final class PlayerAPI implements VideoOutput.Events {
         VideoOutput.Input i = s.input;
         Log.i("PlayerAPI", "onVideoSizeChanged called videoWidth: " + i.width + " videoHeight: " + i.height);
         send(s, "AspectRatioChangedByNative", Float.toString(i.aspect()));
+        send(s, "OnVideoDimensionsChanged", i.width + "x" + i.height);
         int edge = Math.min(i.width / (i.layout == 1 ? 2 : 1), i.height / (i.layout == 2 ? 2 : 1)), bitrate = 0;
         if (s.player != null) {
             for (Tracks.Group group : s.player.getCurrentTracks().getGroups()) {
@@ -1901,6 +1908,9 @@ public final class PlayerAPI implements VideoOutput.Events {
     public void SetFlatPresentation(float aspect, float corner, float feather, float outwardPad,
                                     float immersive, float slider, float relightBlend, float nativeEyeFlatten) {
         output.flatPresentation(aspect, corner, feather, outwardPad, immersive, slider, relightBlend, nativeEyeFlatten);
+    }
+    public void SetFlatMonoHalfAllowed(boolean allowed, int stereoAckEpoch) {
+        output.setFlatMonoHalfAllowed(allowed, stereoAckEpoch);
     }
     public void SetPanoDisparity(float disparity) { output.setPanoDisparity(disparity); }
     public void SetPanoZoom(float zoom) { output.setPanoZoom(zoom); }

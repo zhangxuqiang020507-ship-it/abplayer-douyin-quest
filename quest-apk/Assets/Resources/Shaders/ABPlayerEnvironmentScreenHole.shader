@@ -122,6 +122,7 @@ Shader "Hidden/ABPlayer/EnvironmentScreenHole"
         // Final = (1 - hole) * Env + hole * Video (zero dark fringe).
         Pass
         {
+            Name "HolePunch"
             Blend Zero OneMinusSrcAlpha, Zero OneMinusSrcAlpha
 
             CGPROGRAM
@@ -148,6 +149,7 @@ Shader "Hidden/ABPlayer/EnvironmentScreenHole"
         // Final = hole * Video + (1 - hole) * (w * EdgeMean + (1 - w) * Env).
         Pass
         {
+            Name "OutwardSkirt"
             Blend One OneMinusSrcAlpha
             ColorMask RGB
             Stencil { Ref 64 ReadMask [_PortalMask] WriteMask 0 Comp [_PortalComp] }
@@ -206,6 +208,7 @@ Shader "Hidden/ABPlayer/EnvironmentScreenHole"
         // softly fusing the feathered movie perimeter into the surrounding virtual environment.
         Pass
         {
+            Name "AmbientHalo"
             Blend One One
             ColorMask RGB
             Stencil { Ref 64 ReadMask [_PortalMask] WriteMask 0 Comp [_PortalComp] }

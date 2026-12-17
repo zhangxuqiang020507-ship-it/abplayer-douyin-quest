@@ -9,7 +9,7 @@ namespace ABPlayer
     /// is presenting 2D / native SBS / native OU video inside a virtual environment.
     /// </summary>
     [DefaultExecutionOrder(105)]
-    internal sealed class EnvironmentScreenHole : MonoBehaviour
+    public sealed class EnvironmentScreenHole : MonoBehaviour
     {
         const string HoleShaderResourcePath = "Shaders/ABPlayerEnvironmentScreenHole";
         const float BaseCornerRadiusMetres = 0.08f;
@@ -42,6 +42,15 @@ namespace ABPlayer
         public float CurrentPortalMask => holeMaterial ? holeMaterial.GetFloat(PortalMaskId) : 0f;
         public float CurrentPortalComp => holeMaterial ? holeMaterial.GetFloat(PortalCompId) : 0f;
         public static float HaloPadRatio => HaloPadRatioOfHeight;
+
+        public static float ComputeEffectivePadRatio(bool outwardPassEnabled, bool haloPassEnabled, float glowReach)
+        {
+            if (haloPassEnabled)
+                return Mathf.Clamp(glowReach + 0.05f, 0.16f, HaloPadRatioOfHeight);
+            if (outwardPassEnabled)
+                return 0.16f;
+            return 0f;
+        }
 
         internal static void ComputeHoleFeatherMetrics(
             float localScreenHeight, float aspect, float relightBlend, float externalIntensity,
@@ -140,15 +149,6 @@ namespace ABPlayer
             float h = Mathf.Max(0.05f, Mathf.Abs(lossy.y));
             float aspect = Mathf.Clamp(w / h, 0.2f, 5f);
 
-            // Pad the quad outward to carry the purely additive screen-edge ambient halo seamlessly.
-            float pad = h * HaloPadRatioOfHeight;
-            float padScaleX = (w + 2f * pad) / w;
-            float padScaleY = (h + 2f * pad) / h;
-
-            Transform tr = transform;
-            tr.SetPositionAndRotation(screen.position, screen.rotation);
-            tr.localScale = new Vector3(lossy.x * padScaleX, lossy.y * padScaleY, lossy.z);
-
             var sync = Relighted.GetSyncShaderVariable();
             float relightBlend = sync ? Mathf.Clamp01(sync.CurrentRelightBlend) : (Relighted.GetImmersiveRelightMode() ? 1f : 0f);
             float intensity = Mathf.Clamp01(Relighted.GetExternalIntensity());
@@ -170,7 +170,22 @@ namespace ABPlayer
             float glowStrength = allowHalo && filteredTex
                 ? Mathf.Lerp(0.06f, 0.16f, relightBlend) * Mathf.Lerp(0.75f, 1.10f, dim)
                 : 0f;
+            float glowReach = Mathf.Lerp(0.34f, 0.54f, relightBlend);
+            bool enableOutwardPass = outwardMode && visualAlpha > 0.001f;
+            bool enableHaloPass = glowStrength > 0.001f && visualAlpha > 0.001f;
 
+            // Tighten the quad pad to the active shader reach (0 when neither skirt nor halo runs)
+            // and skip unused passes so Adreno avoids full-quad transparent overdraw on Pass 1/2/3.
+            float pad = h * ComputeEffectivePadRatio(enableOutwardPass, enableHaloPass, glowReach);
+            float padScaleX = (w + 2f * pad) / w;
+            float padScaleY = (h + 2f * pad) / h;
+
+            Transform tr = transform;
+            tr.SetPositionAndRotation(screen.position, screen.rotation);
+            tr.localScale = new Vector3(lossy.x * padScaleX, lossy.y * padScaleY, lossy.z);
+
+            holeMaterial.SetShaderPassEnabled("OutwardSkirt", enableOutwardPass);
+            holeMaterial.SetShaderPassEnabled("AmbientHalo", enableHaloPass);
             holeMaterial.SetFloat(AspectId, aspect);
             holeMaterial.SetVector(QuadScaleId, new Vector4(padScaleX, padScaleY, 0f, 0f));
             holeMaterial.SetFloat(CornerId, cornerNorm);
@@ -180,7 +195,7 @@ namespace ABPlayer
             if (filteredTex) holeMaterial.SetTexture(FilteredSmooth32TexId, filteredTex);
             bool roomWindows = VirtualEnvironmentManager.RoomWindowsVisible;
             holeMaterial.SetFloat(GlowStrengthId, glowStrength);
-            holeMaterial.SetFloat(GlowReachId, Mathf.Lerp(0.34f, 0.54f, relightBlend));
+            holeMaterial.SetFloat(GlowReachId, glowReach);
             holeMaterial.SetFloat(PortalMaskId, roomWindows ? 64f : 0f);
             holeMaterial.SetFloat(PortalCompId, (float)(roomWindows ? CompareFunction.Equal : CompareFunction.Always));
 

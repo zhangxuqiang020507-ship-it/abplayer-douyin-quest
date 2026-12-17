@@ -14,11 +14,11 @@ namespace ABPlayer
 
         // Movie choices survive a decoder restart. The session/track pair below
         // is replaced for every decoder and for a presented secondary track.
-        bool pendingExplicit3D, play3DClick, depthFailed, sourcePanorama, depthPending, retriedOriginal;
+        bool pendingExplicit3D, play3DClick, depthFailed, sourcePanorama, depthPending, retriedOriginal, resolutionBlockedPreviously;
         ManualFormat manualFormat;
         long lastValidMs;
         static readonly Func<bool> ReadPreference = () => Flat3DEnabled;
-        int decoderMovie, attemptedGeneration, pendingDepthGeneration, conversionEpoch;
+        int decoderMovie, attemptedGeneration, pendingDepthGeneration, conversionEpoch, notified8kBlockGeneration = -1;
         string decoderSession, decoderTrack;
         double stableAfter = double.PositiveInfinity, suppressReadyUntil;
         float currentDelay;
@@ -59,10 +59,11 @@ namespace ABPlayer
         {
             explicitForce2D = state.First2D;
             manualFormat = state.Manual;
-            retriedOriginal = depthFailed = depthPending = autoFallback2DUsed = false;
+            retriedOriginal = depthFailed = depthPending = autoFallback2DUsed = resolutionBlockedPreviously = false;
             lastValidMs = state.LastValidMs;
             suppressReadyUntil = 0;
             decoderTrack = null;
+            notified8kBlockGeneration = -1;
             conversionEpoch++;
         }
 
@@ -77,6 +78,7 @@ namespace ABPlayer
             decoderSession = session;
             stableAfter = double.PositiveInfinity;
             depthPending = false;
+            resolutionBlockedPreviously = false;
             conversionEpoch++;
         }
 
@@ -178,6 +180,17 @@ namespace ABPlayer
         void DepthInitializationFailed()
         {
             depthPending = false;
+            string lastErr = plugin && plugin.OnDeviceDepth ? plugin.OnDeviceDepth.LastError : "";
+            bool blocked8k = IsOnDevice3DBlockedByResolution ||
+                (!string.IsNullOrEmpty(lastErr) && lastErr.IndexOf("video too large", StringComparison.OrdinalIgnoreCase) >= 0);
+            if (blocked8k)
+            {
+                resolutionBlockedPreviously = true;
+                attemptedGeneration = DecoderGeneration;
+                notified8kBlockGeneration = DecoderGeneration;
+                topBar?.ShowFeedback("8K 视频开销过大，暂不支持端侧实时 3D（请切至 4K 及以下）", 3.2f);
+                return;
+            }
             depthFailed = true;
             topBar?.ShowFeedback("端侧 3D 初始化失败，已自动回退 2D 播放", 3f);
         }
@@ -205,6 +218,26 @@ namespace ABPlayer
                 if (plugin.OnDevice3DActive) depthPending = false;
                 else if (!plugin.IsOnDevice3DRequested) DepthInitializationFailed();
                 return;
+            }
+            if (IsOnDevice3DBlockedByResolution)
+            {
+                resolutionBlockedPreviously = true;
+                if (Flat3DEnabled && !explicitForce2D && !IsOnDevice3DActive && !stereo &&
+                    notified8kBlockGeneration != DecoderGeneration)
+                {
+                    notified8kBlockGeneration = DecoderGeneration;
+                    topBar?.ShowFeedback("8K 视频开销过大，暂不支持端侧实时 3D（请切至 4K 及以下）", 3.2f);
+                }
+            }
+            else if (resolutionBlockedPreviously)
+            {
+                resolutionBlockedPreviously = false;
+                // Adaptive stream stepped back to <=4K within the same decoder: allow one clean auto-restore.
+                if (attemptedGeneration == DecoderGeneration && !explicitForce2D && !depthFailed)
+                {
+                    attemptedGeneration = -1;
+                    stableAfter = double.PositiveInfinity;
+                }
             }
             if (attemptedGeneration == DecoderGeneration || depthFailed || explicitForce2D ||
                 IsOnDevice3DActive || !CanUseOnDevice3DForCurrentFeed) return;

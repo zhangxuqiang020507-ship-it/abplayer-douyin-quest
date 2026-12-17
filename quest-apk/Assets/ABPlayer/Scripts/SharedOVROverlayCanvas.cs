@@ -68,8 +68,23 @@ namespace ABPlayer
         int count;
         Matrix4x4 worldToPanel;
         public bool Dirty { get; private set; } = true;
-        public void Invalidate() => Dirty = true;
-        public void Consume() => Dirty = false;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
+        public string LastDirtyGraphic { get; private set; }
+#endif
+        public void Invalidate(string source = null)
+        {
+            Dirty = true;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
+            LastDirtyGraphic = string.IsNullOrEmpty(source) ? "invalidate" : source;
+#endif
+        }
+        public void Consume()
+        {
+            Dirty = false;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
+            LastDirtyGraphic = null;
+#endif
+        }
         public void Begin(Transform panel)
         {
             worldToPanel = panel.worldToLocalMatrix;
@@ -79,12 +94,20 @@ namespace ABPlayer
         {
             if (count == watches.Count) watches.Add(new Watch());
             var watch = watches[count++];
+            bool changed = false;
             if (watch.graphic != graphic)
             {
                 watch.Bind(graphic);
-                Dirty = true;
+                changed = true;
             }
-            Dirty |= watch.Sample(worldToPanel);
+            if (watch.Sample(worldToPanel)) changed = true;
+            if (changed)
+            {
+                Dirty = true;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
+                LastDirtyGraphic = graphic ? graphic.name : "null";
+#endif
+            }
         }
         public void End()
         {
@@ -94,6 +117,9 @@ namespace ABPlayer
                 if (ReferenceEquals(watch.graphic, null)) break;
                 watch.Bind(null);
                 Dirty = true;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
+                LastDirtyGraphic = "removed";
+#endif
             }
         }
         public void Clear() { count = 0; End(); Dirty = true; }
@@ -159,11 +185,15 @@ namespace ABPlayer
         private static bool adjustedNearClip;
         private bool eyePass;
         private bool hasFrame;
+        private bool forceImmediateRedraw;
         readonly OverlayCanvasChanges changes = new();
         internal bool alwaysRedraw;
-        readonly List<(Renderer renderer, Color tint, Matrix4x4 pose)> rendererStates = new();
+        internal bool isCursorLayer;
+        internal bool releaseResourcesOnDisable;
+        readonly List<(Renderer renderer, Color tint, Matrix4x4 pose, Vector3 scale)> rendererStates = new();
         Vector3 capturedCenter;
         int requestedSamples;
+        int lastRenderFrame = int.MinValue;
         private bool anyVisibleVisual;
         private bool loggedSubmission;
         private GameObject helpers;
@@ -187,11 +217,37 @@ namespace ABPlayer
             libraryCanvas=library; toolbarCanvas=toolbar; seekCanvas=seek;
         }
         internal void SetViewer(Camera cam) => viewer = cam;
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        internal void RequestImmediateRedraw() => forceImmediateRedraw = true;
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
         internal static long RenderCount { get; private set; }
         internal static long CursorRenderCount { get; private set; }
+        internal static string LastUiDirtySource { get; private set; } = "";
+        static readonly Dictionary<string, int> uiDirtyCounts = new();
+        static void RecordUiDirtySource(string source)
+        {
+            string key = string.IsNullOrEmpty(source) ? "dirty" : source;
+            LastUiDirtySource = key;
+            uiDirtyCounts[key] = uiDirtyCounts.TryGetValue(key, out int n) ? n + 1 : 1;
+        }
+        internal static string ConsumeUiDirtySummary()
+        {
+            if (uiDirtyCounts.Count == 0) return "";
+            var entries = new List<KeyValuePair<string, int>>(uiDirtyCounts);
+            uiDirtyCounts.Clear();
+            entries.Sort((a, b) => b.Value.CompareTo(a.Value));
+            int limit = Mathf.Min(entries.Count, 5);
+            var sb = new System.Text.StringBuilder(64);
+            for (int i = 0; i < limit; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append(entries[i].Key).Append(':').Append(entries[i].Value);
+            }
+            return sb.ToString();
+        }
         internal static void RecordCurvedRender() => RenderCount++;
-        internal static int ProbeMsaa = 4;
+#endif
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        internal static int ProbeMsaa = 0;
         internal bool previewCapture;
         internal RenderTexture CapturedUI => hasFrame ? texture : null;
         internal Camera CaptureCamera => capture;
@@ -272,15 +328,34 @@ namespace ABPlayer
                 Camera.onPostRender -= EndEye;
             }
             HideLayer();
+            if (releaseResourcesOnDisable) ReleaseResources();
             changes.Clear();
         }
 
         private void HideLayer()
         {
             hasFrame = false;
+            forceImmediateRedraw = false;
+            lastRenderFrame = int.MinValue;
             if (parkedMap.Count > 0) RestoreLayers();
             if (overlay) overlay.hidden = true;
             if (hole) hole.enabled = false;
+        }
+
+        public static bool ShouldAllowDirtyRedraw(
+            bool composite,
+            int pixelCount,
+            bool alwaysRedraw,
+            int drawInterval,
+            int drawOffset,
+            int frameCount,
+            int lastRenderFrame,
+            bool headMoving)
+        {
+            // Keep dirty UI redraws at native refresh (90Hz) whenever drawInterval == 1 so list
+            // scrolling never suffers 45Hz double-image ghosting, 15Hz stop-go jumps, or square-wave
+            // Phase Sync mispredictions; suppress unnecessary dirtying at the event sources instead.
+            return (frameCount + drawOffset) % Mathf.Max(1, drawInterval) == 0;
         }
 
         private void OnDestroy() => ReleaseResources();
@@ -364,6 +439,9 @@ namespace ABPlayer
                 HideLayer();
                 return;
             }
+            // Refresh head-motion state BEFORE CollectVisuals so deferred hover visuals flush into the
+            // same single capture frame the instant head motion settles.
+            if (!isCursorLayer) PassthroughFrostedPanel.IsHeadMovingNow();
             CollectVisuals();
             if (!hasBounds || visuals.Count == 0 || (!anyVisibleVisual && !forcePreview) || placement == OVROverlay.OverlayType.None)
             {
@@ -375,19 +453,48 @@ namespace ABPlayer
                 CreateVenueMaterials();
             bool poseChanged = PositionLayer();
             ParkVisuals();
-            bool redraw = !hasFrame || poseChanged || alwaysRedraw || (changes.Dirty &&
-                (Time.frameCount + drawOffset) % Mathf.Max(1, drawInterval) == 0);
+            int pixelCount = texture ? texture.width * texture.height : 0;
+            bool headMoving = composite && !alwaysRedraw && pixelCount >= 250_000 && PassthroughFrostedPanel.IsHeadMovingNow();
+            bool intervalTick = ShouldAllowDirtyRedraw(
+                composite, pixelCount, alwaysRedraw, drawInterval, drawOffset,
+                Time.frameCount, lastRenderFrame, headMoving);
+            bool redraw = !hasFrame || poseChanged || forceImmediateRedraw || ((alwaysRedraw || changes.Dirty) && intervalTick);
             if (redraw)
             {
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
+                if (!isCursorLayer)
+                {
+                    string dirtySource = !hasFrame ? "first"
+                        : poseChanged ? "pose"
+                        : forceImmediateRedraw ? "forced"
+                        : alwaysRedraw ? "always"
+                        : (changes.LastDirtyGraphic ?? "dirty");
+                    RecordUiDirtySource(dirtySource);
+                }
+#endif
+                forceImmediateRedraw = false;
                 try
                 {
                     capture.Render();
-#if UNITY_EDITOR || DEVELOPMENT_BUILD
+#if UNITY_EDITOR || DEVELOPMENT_BUILD || ABPLAYER_FIELD_DEBUG
                     RenderCount++;
-                    if (alwaysRedraw) CursorRenderCount++;
+                    if (isCursorLayer || alwaysRedraw) CursorRenderCount++;
 #endif
-                    if (multisampledCapture) multisampledCapture.ResolveAntiAliasedSurface(texture);
+                    if (multisampledCapture)
+                    {
+                        var prevActive = RenderTexture.active;
+                        try
+                        {
+                            Graphics.Blit(multisampledCapture, texture);
+                        }
+                        finally
+                        {
+                            RenderTexture.active = prevActive;
+                        }
+                        multisampledCapture.DiscardContents(true, true);
+                    }
                     changes.Consume();
+                    lastRenderFrame = Time.frameCount;
                 }
                 catch
                 {
@@ -441,13 +548,15 @@ namespace ABPlayer
                 if (!alwaysRedraw)
                 {
                     var pose = transform.worldToLocalMatrix * renderer.localToWorldMatrix;
+                    var scale = renderer.transform.lossyScale;
                     var tint = renderer is SpriteRenderer sprite ? sprite.color : Color.white;
                     if (rendererCount == rendererStates.Count) rendererStates.Add(default);
                     var old = rendererStates[rendererCount];
-                    if (old.renderer != renderer || old.tint != tint || old.pose != pose)
+                    bool changed = old.renderer != renderer || old.tint != tint || (!isCursorLayer && old.pose != pose);
+                    if (changed)
                     {
-                        changes.Invalidate();
-                        rendererStates[rendererCount] = (renderer, tint, pose);
+                        changes.Invalidate(renderer.name);
+                        rendererStates[rendererCount] = (renderer, tint, pose, scale);
                     }
                     rendererCount++;
                 }
@@ -472,7 +581,7 @@ namespace ABPlayer
             }
             if (rendererCount < rendererStates.Count)
             {
-                changes.Invalidate();
+                changes.Invalidate("renderer_removed");
                 rendererStates.RemoveRange(rendererCount, rendererStates.Count - rendererCount);
             }
             changes.End();
@@ -585,7 +694,9 @@ namespace ABPlayer
         private bool PositionLayer()
         {
             Vector3 scale = transform.lossyScale;
-            float pad = Mathf.Max(0f, boundsPadding);
+            float pad = isCursorLayer
+                ? Mathf.Max(1e-4f, Mathf.Max(bounds.size.x, bounds.size.y) * 0.06f)
+                : Mathf.Max(0f, boundsPadding);
             float aspect = (float)texture.width / texture.height;
             float width = (bounds.size.x + pad * 2f) * Mathf.Abs(scale.x);
             float height = Mathf.Max((bounds.size.y + pad * 2f) * Mathf.Abs(scale.y), width / aspect, 0.001f);
@@ -606,9 +717,12 @@ namespace ABPlayer
             helpers.transform.localScale = new Vector3(1f / Mathf.Max(.00001f, Mathf.Abs(scale.x)),
                 1f / Mathf.Max(.00001f, Mathf.Abs(scale.y)), 1f / Mathf.Max(.00001f, Mathf.Abs(scale.z)));
             Vector3 extent = new Vector3(height * aspect, height, 1f);
-            bool changed = (overlay.transform.localScale - extent).sqrMagnitude > 0.000001f ||
-                (localCenter - capturedCenter).sqrMagnitude > 1e-10f;
-            if (changed) capturedCenter = localCenter;
+            // Cursor quads scale uniformly with eye distance while keeping identical normalized framing
+            // inside the 128x128 capture texture; only update the overlay quad transform without re-rendering.
+            bool changed = !isCursorLayer &&
+                ((overlay.transform.localScale - extent).sqrMagnitude > 0.000001f ||
+                 (localCenter - capturedCenter).sqrMagnitude > 1e-10f);
+            if (changed || !hasFrame) capturedCenter = localCenter;
             overlay.transform.SetPositionAndRotation(center, rotation);
             overlay.transform.localScale = extent;
             if (hole != null)
@@ -636,9 +750,13 @@ namespace ABPlayer
         {
             int max = Mathf.Max(2, SystemInfo.maxTextureSize);
             int width = Mathf.Clamp(textureResolution.x, 2, max), height = Mathf.Clamp(textureResolution.y, 2, max);
+#if UNITY_ANDROID && !UNITY_EDITOR
+            int requested = 2;
+#else
             int requested = 4;
+#endif
 #if UNITY_EDITOR || DEVELOPMENT_BUILD
-            if (ProbeMsaa == 2) requested = 2;
+            if (ProbeMsaa == 2 || ProbeMsaa == 4) requested = ProbeMsaa;
 #endif
             if (texture != null && texture.width == width && texture.height == height && texture.IsCreated() &&
                 requestedSamples == requested && (!multisampledCapture || multisampledCapture.IsCreated())) return true;
@@ -648,12 +766,23 @@ namespace ABPlayer
             helpers.transform.SetParent(transform, false);
             var descriptor = new RenderTextureDescriptor(width, height, RenderTextureFormat.ARGB32, 24)
                 { sRGB = true, msaaSamples = requested };
+#if UNITY_ANDROID && !UNITY_EDITOR
+            // Keep both depth/stencil and MSAA attachments memoryless in Adreno GMEM so capture.Render()
+            // resolves in-tile instead of flushing 56MB raw MSAA samples to DRAM via bindMS=true.
+            descriptor.memoryless = RenderTextureMemoryless.Depth | RenderTextureMemoryless.MSAA;
+#endif
             int samples = SystemInfo.GetRenderTextureSupportedMSAASampleCount(descriptor);
             if (samples > 1)
             {
                 descriptor.msaaSamples = samples;
-                descriptor.bindMS = true;
-                multisampledCapture = new RenderTexture(descriptor) { name = name + " UI multisample", hideFlags = HideFlags.DontSave };
+                descriptor.bindMS = false;
+                multisampledCapture = new RenderTexture(descriptor)
+                {
+                    name = name + " UI multisample",
+                    filterMode = FilterMode.Point,
+                    wrapMode = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.DontSave
+                };
                 if (!multisampledCapture.Create()) { Destroy(multisampledCapture); multisampledCapture = null; }
             }
             texture = new RenderTexture(width, height, multisampledCapture ? 0 : 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB)
@@ -707,6 +836,13 @@ namespace ABPlayer
             holeMaterial.SetInt("_AlphaWrite", (int)BlendMode.Zero);
             fallbackMaterial = new Material(holeMaterial) { color = Color.white, hideFlags = HideFlags.DontSave };
             fallbackMaterial.SetInt("_AlphaWrite", (int)BlendMode.One);
+            if (isCursorLayer)
+            {
+                // Draw cursor alpha-hole after eye-buffer card hover halo (Queue Transparent+5 = 3005)
+                // so the Underlay reticle and its outline always stay crisp on top of hover highlights.
+                holeMaterial.renderQueue = 3010;
+                fallbackMaterial.renderQueue = 3010;
+            }
             hole = node.AddComponent<MeshRenderer>();
             hole.sharedMaterial = holeMaterial;
             hole.shadowCastingMode = ShadowCastingMode.Off;
@@ -724,6 +860,11 @@ namespace ABPlayer
             venueHole = new Material(shader) { mainTexture = texture, hideFlags = HideFlags.DontSave };
             venueFallback = new Material(venueHole) { hideFlags = HideFlags.DontSave };
             venueFallback.SetInt("_ShowTexture", (int)BlendMode.One);
+            if (isCursorLayer)
+            {
+                venueHole.renderQueue = 3010;
+                venueFallback.renderQueue = 3010;
+            }
         }
 
         private bool ActivateEyeSurface(bool submitted)
@@ -739,6 +880,8 @@ namespace ABPlayer
         private void ReleaseResources()
         {
             hasFrame = false;
+            forceImmediateRedraw = false;
+            lastRenderFrame = int.MinValue;
             loggedSubmission = false;
             if (overlay != null) overlay.enabled = false;
             if (capture != null) capture.targetTexture = null;

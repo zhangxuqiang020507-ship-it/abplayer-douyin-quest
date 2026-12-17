@@ -25,6 +25,7 @@ final class VideoOutput {
         void presented(Input input, boolean pano, long mediaMs, boolean switched);
         void presentedUnityRgb(Input input, long mediaMs, boolean switched);
         void depthStateChanged(Input owner, String state, String backend, String profile, String detail);
+        void flatStereoPackingReady(int epoch);
         void failed(Input input, String reason);
     }
     static final class Input {
@@ -171,15 +172,17 @@ final class VideoOutput {
     private int flatWidth, flatHeight, panoWidth, panoHeight;
     private HardwareFrames lighting;
     private NativeDepthPipeline depthPipeline;
-    private final int[] uniform = new int[32];
+    private final int[] uniform = new int[35];
     private static final String[] NAMES = {"uTexture","uAspectRatio","uCornerRNorm","uFeatherWidth","uCrop","uLayout",
         "uTexel","uTransform","uTransition","uOutput","uImmersive","uSliderValue","uPreviewMode","uPreviewHorizontalFov","uFlatten","uFxOriginOffset","uPanoDisparity","uPanoZoom","uRelightBlend",
         "uWarpMapTex","uCutGuardTex","uOnDevice3D","uDepthMix","uWarpScale","uWarpBias","uWarpTexSize",
-        "uHeldFrame","uHeldY","uHeldUV","uSyncPulse","uSyncWave","uOutwardPad"};
+        "uHeldFrame","uHeldY","uHeldUV","uSyncPulse","uSyncWave","uOutwardPad","uAlphaA","uAlphaB","uMonoHalf"};
     private int program, position, blurLocation;
     private Input active, candidate;
     private Input depthOwner;
     private boolean panoMode, flatEnabled, unityRgbEnabled, unityRgbHighRes;
+    private boolean flatMonoHalfAllowed, flatLastDrawnMonoHalf;
+    private int pendingStereoPackingEpoch = -1;
     private int unityRgbMaxW = 1280, unityRgbMaxH = 720;
     private int outputGeneration = 1;
     private int projection;
@@ -426,11 +429,18 @@ final class VideoOutput {
                     if (surface != null) { pano=window(surface); panoWidth=dimension(pano,EGL_WIDTH); panoHeight=dimension(pano,EGL_HEIGHT); }
                 } else {
                     dropWindow(flat); flat=EGL_NO_SURFACE; flatWidth=0; flatHeight=0;
+                    flatLastDrawnMonoHalf = false;
                     if (surface != null) {
                         flat=window(surface);
                         flatWidth=dimension(flat,EGL_WIDTH);
                         flatHeight=dimension(flat,EGL_HEIGHT);
                         Log.i("VideoOutput", "Bound flat surface: " + flatWidth + "x" + flatHeight);
+                    }
+                    if (!flatMonoHalfAllowed && pendingStereoPackingEpoch >= 0 &&
+                            (surface == null || !flatEnabled || panoMode || active == null || !active.live || active.frameMs < 0)) {
+                        int ack = pendingStereoPackingEpoch;
+                        pendingStereoPackingEpoch = -1;
+                        events.flatStereoPackingReady(ack);
                     }
                 }
                 drawActive();
@@ -447,6 +457,12 @@ final class VideoOutput {
                     flatWidth = 0;
                     flatHeight = 0;
                 }
+                flatLastDrawnMonoHalf = false;
+                if (pendingStereoPackingEpoch >= 0) {
+                    int ack = pendingStereoPackingEpoch;
+                    pendingStereoPackingEpoch = -1;
+                    events.flatStereoPackingReady(ack);
+                }
             } catch (RuntimeException e) {
                 Log.w("VideoOutput", "unbindFlatSync error", e);
             } finally {
@@ -455,6 +471,29 @@ final class VideoOutput {
         });
         try { done.await(250, java.util.concurrent.TimeUnit.MILLISECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+    void setFlatMonoHalfAllowed(boolean allowed, int stereoAckEpoch) {
+        gl.post(() -> {
+            flatMonoHalfAllowed = allowed;
+            if (allowed) {
+                pendingStereoPackingEpoch = -1;
+                return;
+            }
+            if (!flatLastDrawnMonoHalf) {
+                pendingStereoPackingEpoch = -1;
+                events.flatStereoPackingReady(stereoAckEpoch);
+                return;
+            }
+            pendingStereoPackingEpoch = stereoAckEpoch;
+            if (flat != EGL_NO_SURFACE && flatEnabled && !panoMode && active != null && active.live &&
+                    active.frameMs >= 0 && active.width > 0 && active.height > 0) {
+                drawActive(false);
+            } else {
+                flatLastDrawnMonoHalf = false;
+                pendingStereoPackingEpoch = -1;
+                events.flatStereoPackingReady(stereoAckEpoch);
+            }
+        });
     }
     void modes(boolean spherical, boolean enabled) {
         gl.post(() -> {
@@ -521,7 +560,16 @@ final class VideoOutput {
                     cancelIdle3DRelease();
                     depthOwner = active;
                     if (!isEs3) {
+                        exitSyncImmediate(true);
                         depthPipeline.failAndStop("GLES 3.0 required for frame-sync 3D");
+                        depthOwner = null;
+                        return;
+                    }
+                    if (active != null && active.width >= 64 && active.height >= 64 &&
+                        !canSupportHeldFrameSize(active.width, active.height)) {
+                        exitSyncImmediate(true);
+                        depthPipeline.failAndStop("video too large for frame sync: " + active.width + "x" + active.height);
+                        depthOwner = null;
                         return;
                     }
                     depthPipeline.enable(active, outputGeneration, strength, convergence);
@@ -744,7 +792,7 @@ final class VideoOutput {
                 input.decoder=new SurfaceTexture(input.texture);
                 input.surface=new Surface(input.decoder);
                 input.decoder.setOnFrameAvailableListener(texture -> frame(input),gl);
-                if (primary) { active=input; transitionNs=0; outputGeneration++; }
+                if (primary) { active=input; transitionNs=0; unfolding=false; foldingStart=0; outputGeneration++; }
                 events.inputReady(input,input.surface);
             } catch (Exception e) { error(input,e); }
         });
@@ -808,7 +856,7 @@ final class VideoOutput {
         });
     }
     void promoteAdjacent(Input input) {
-        gl.post(() -> { active=input; candidate=null; transitionNs=0; outputGeneration++; drawActive(); });
+        gl.post(() -> { active=input; candidate=null; transitionNs=0; unfolding=false; foldingStart=0; outputGeneration++; drawActive(); });
     }
     void cancelCommit(Input input, String reason) {
         gl.post(() -> {
@@ -898,12 +946,18 @@ final class VideoOutput {
         }
         if (drawCompositor) {
             int w = spherical ? panoWidth : flatWidth, h = spherical ? panoHeight : flatHeight;
-            draw(input, target, w, h, spherical ? 1 : 0, switched, flatHeldSlot);
+            boolean drewMonoHalf = draw(input, target, w, h, spherical ? 1 : 0, switched, flatHeldSlot);
             if (frameListener != null) frameListener.onFrame(input, w, h, switched);
             check(eglSwapBuffers(display, target), "compositor swap");
             long nowNs = System.nanoTime();
             lastPresentNs = nowNs;
             if (!spherical) {
+                flatLastDrawnMonoHalf = drewMonoHalf;
+                if (!drewMonoHalf && pendingStereoPackingEpoch >= 0) {
+                    int ack = pendingStereoPackingEpoch;
+                    pendingStereoPackingEpoch = -1;
+                    events.flatStereoPackingReady(ack);
+                }
                 long prevSwapNs = lastFlatSwapNs;
                 if (prevSwapNs > 0L && nowNs > prevSwapNs + 1_000_000L) {
                     float hz = 1e9f / (nowNs - prevSwapNs);
@@ -954,7 +1008,12 @@ final class VideoOutput {
         }
         return drawCompositor || unitySwapped;
     }
-    private void draw(Input input,EGLSurface target,int w,int h,int output,boolean switched,HeldFrames.Slot heldSlot) {
+    private boolean canUseFlatMonoHalf(int output, Input input, boolean useHeld) {
+        return output == 0 && flatMonoHalfAllowed && input != null && input.layout == 0
+            && !useHeld && (depthPipeline == null || !depthPipeline.isActiveOrExiting())
+            && pulsePhase == 0 && !unfolding && foldingStart == 0 && transitionNs == 0;
+    }
+    private boolean draw(Input input,EGLSurface target,int w,int h,int output,boolean switched,HeldFrames.Slot heldSlot) {
         if (output == 0 && pulsePhase != 0) {
             sampleSyncPulseValues(System.nanoTime());
         }
@@ -969,9 +1028,11 @@ final class VideoOutput {
                 aspect, corner, feather, crop,
                 immersive, slider, relightBlend, outwardPad, blur, syncPulse, syncWave
             );
-            return;
+            return false;
         }
-        current(target); glViewport(0,0,w,h); glUseProgram(program);
+        boolean useMonoHalf = canUseFlatMonoHalf(output, input, useHeld) && w >= 4;
+        int drawW = useMonoHalf ? (w / 2) : w;
+        current(target); glViewport(0,0,drawW,h); glUseProgram(program);
         glActiveTexture(GL_TEXTURE0); glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES,input.texture);
         glVertexAttribPointer(position,2,GL_FLOAT,false,0,quad); glEnableVertexAttribArray(position);
         glUniform1i(uniform[0],0);
@@ -982,7 +1043,7 @@ final class VideoOutput {
         glUniformMatrix4fv(uniform[7],1,false,input.matrix,0);
         float t=transitionNs>0 ? Math.min(1f,(float)(System.nanoTime()-transitionStart)/transitionNs) : 1f;
         float flatten=foldingStart!=0 && input==active ? Math.min(1f,(float)(System.nanoTime()-foldingStart)/Math.max(1L,requestedTransitionNs)) : unfolding ? 1f-t : 0f;
-        glUniform1f(uniform[8],1f); if (t>=1f) transitionNs=0;
+        glUniform1f(uniform[8],1f); if (t>=1f) { transitionNs=0; unfolding=false; }
         glUniform1f(uniform[14],Math.max(nativeEyeFlatten,output==0 ? flatten : 0f)); glUniform2f(uniform[15],0f,0f);
         glUniform1f(uniform[9],output); glUniform1f(uniform[10],immersive); glUniform1f(uniform[11],slider);
         glUniform1f(uniform[12],projection); glUniform1f(uniform[13],120); glUniform1f(uniform[16],panoDisparity); glUniform1f(uniform[17],panoZoom); glUniform1f(uniform[18],relightBlend); glUniform1f(blurLocation,blur);
@@ -1016,8 +1077,35 @@ final class VideoOutput {
         if (uniform[29] >= 0) glUniform1f(uniform[29], output == 0 ? syncPulse : 0f);
         if (uniform[30] >= 0) glUniform1f(uniform[30], output == 0 ? syncWave : 0f);
         if (uniform[31] >= 0) glUniform1f(uniform[31], output == 0 ? outwardPad : 0f);
+        if (uniform[32] >= 0 || uniform[33] >= 0) {
+            float imm = Math.max(0f, Math.min(1f, immersive));
+            float sl = Math.max(0f, Math.min(1f, slider));
+            float rel = Math.max(0f, Math.min(1f, relightBlend));
+            float fw = feather;
+            float invH = 0.084f / Math.max(fw, 0.001f);
+            float alphaK = (16f + ((1.5f + 3.5f * (1f - sl)) - 16f) * imm) * invH;
+            float alphaQ = 0.4f + (0.3f - 0.4f) * imm;
+            float alphaInnerRatio = (1f - 0.6f * (1f - sl)) * imm;
+            float alphaFeather = Math.max((fw + (fw * (0.2f / 0.084f) - fw) * imm) * (1f + (0.64f - 1f) * rel), 0.00001f);
+            float alphaSep = -2f * alphaQ / (alphaK * (1f - alphaQ));
+            float alphaF0 = 0.26f + (0.34f - 0.26f) * imm;
+            float alphaKRel = (18f + ((6f + 6f * (1f - sl)) - 18f) * imm) * invH;
+            if (uniform[32] >= 0) glUniform4f(uniform[32], alphaK, alphaQ, alphaFeather, alphaSep);
+            if (uniform[33] >= 0) glUniform4f(uniform[33], alphaInnerRatio, alphaF0, alphaKRel, rel);
+        }
+        if (uniform[34] >= 0) glUniform1f(uniform[34], useMonoHalf ? 1f : 0f);
         glActiveTexture(GL_TEXTURE0);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+        if (useMonoHalf && drawW < w) {
+            // Clear a 4px transparent guard strip right past the left-half seam so compositor
+            // bilinear/supersample filtering at u=0.5 never bleeds untouched right-half memory.
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(drawW, 0, Math.min(4, w - drawW), h);
+            glClearColor(0f, 0f, 0f, 0f);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDisable(GL_SCISSOR_TEST);
+        }
+        return useMonoHalf;
     }
     private void error(Input input, Exception e) {
         Log.e("VideoOutput","Video output failed",e);
@@ -1448,6 +1536,14 @@ final class VideoOutput {
         }
     }
 
+    private static boolean canSupportHeldFrameSize(int w, int h) {
+        if (w < 64 || h < 64) return false;
+        int uvW = (w + 1) / 2;
+        int uvH = (h + 1) / 2;
+        long frameBytes = (long) w * h + 2L * uvW * uvH;
+        return (HeldFrames.MAX_BYTES / Math.max(1L, frameBytes)) >= HeldFrames.MIN_SLOTS;
+    }
+
     /** ES3 held-frame queue storing Y (R8) + half-res CbCr (RG8) for frame-exact 3D display. */
     private final class HeldFrames {
         static final int FREE = 0;
@@ -1540,6 +1636,10 @@ final class VideoOutput {
                 throw new IllegalStateException("HeldFrames shader link failed: " + log);
             }
             return p;
+        }
+
+        boolean canSupport(int w, int h) {
+            return canSupportHeldFrameSize(w, h);
         }
 
         void ensure(int w, int h) {

@@ -30,6 +30,7 @@ import java.io.File;
 public final class ScreenRecordService extends Service {
     static final String ACTION_START = "com.abplayer.xr.debugrec.START";
     static final String ACTION_STOP = "com.abplayer.xr.debugrec.STOP";
+    static final String EXTRA_SESSION_TOKEN = "session_token";
     static final String EXTRA_RESULT_CODE = "result_code";
     static final String EXTRA_RESULT_DATA = "result_data";
     static final String EXTRA_OUTPUT_PATH = "output_path";
@@ -48,6 +49,7 @@ public final class ScreenRecordService extends Service {
     private VirtualDisplay virtualDisplay;
     private MediaRecorder recorder;
     private String currentOutputPath;
+    private long currentSessionToken;
     private long startElapsedMs;
     private boolean recording;
 
@@ -72,7 +74,10 @@ public final class ScreenRecordService extends Service {
         }
         String action = intent.getAction();
         if (ACTION_STOP.equals(action)) {
-            stopRecordingInternal("");
+            long stopToken = intent.getLongExtra(EXTRA_SESSION_TOKEN, 0L);
+            if (stopToken == 0L || currentSessionToken == 0L || stopToken == currentSessionToken) {
+                stopRecordingInternal("");
+            }
             return START_NOT_STICKY;
         }
         if (ACTION_START.equals(action)) {
@@ -82,47 +87,59 @@ public final class ScreenRecordService extends Service {
         return START_NOT_STICKY;
     }
 
-    static void stopActiveNow() {
+    static void stopActiveNow(long stopToken) {
         ScreenRecordService inst = activeInstance;
         if (inst != null) {
-            inst.mainHandler.post(() -> inst.stopRecordingInternal(""));
+            inst.mainHandler.post(() -> {
+                if (stopToken == 0L || inst.currentSessionToken == 0L || stopToken == inst.currentSessionToken) {
+                    inst.stopRecordingInternal("");
+                }
+            });
         } else {
-            ScreenRecorder.onRecordingStopped("");
+            ScreenRecorder.onRecordingStopped(stopToken, "");
         }
     }
 
     private void startRecordingInternal(Intent intent) {
+        long token = intent.getLongExtra(EXTRA_SESSION_TOKEN, 0L);
+        currentSessionToken = token;
         try {
             promoteToForeground();
         } catch (Throwable t) {
             Log.e(ScreenRecorder.TAG, "startForeground failed", t);
-            ScreenRecorder.fail("foreground_failed:" + t.getClass().getSimpleName() + ":" + t.getMessage());
+            ScreenRecorder.fail(token, "foreground_failed:" + t.getClass().getSimpleName() + ":" + t.getMessage());
             stopSelf();
+            return;
+        }
+
+        if (!ScreenRecorder.isSessionTokenCurrent(token)) {
+            Log.i(ScreenRecorder.TAG, "Skipping stale ScreenRecordService start (already cancelled)");
+            stopRecordingInternal("");
             return;
         }
 
         int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
         Intent resultData = intent.getParcelableExtra(EXTRA_RESULT_DATA);
         String outputPath = intent.getStringExtra(EXTRA_OUTPUT_PATH);
-        int maxW = intent.getIntExtra(EXTRA_MAX_WIDTH, 1280);
-        int maxH = intent.getIntExtra(EXTRA_MAX_HEIGHT, 720);
+        int maxW = intent.getIntExtra(EXTRA_MAX_WIDTH, 640);
+        int maxH = intent.getIntExtra(EXTRA_MAX_HEIGHT, 360);
         int fps = intent.getIntExtra(EXTRA_FPS, 30);
-        int bitrate = intent.getIntExtra(EXTRA_BITRATE, 6_000_000);
+        int bitrate = intent.getIntExtra(EXTRA_BITRATE, 1_500_000);
 
         if (resultData == null || outputPath == null || outputPath.isEmpty()) {
-            cleanupAndFail("missing_capture_extras");
+            cleanupAndFail(token, "missing_capture_extras");
             return;
         }
 
         try {
             MediaProjectionManager mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             if (mpm == null) {
-                cleanupAndFail("no_media_projection_manager");
+                cleanupAndFail(token, "no_media_projection_manager");
                 return;
             }
             projection = mpm.getMediaProjection(resultCode, resultData);
             if (projection == null) {
-                cleanupAndFail("get_media_projection_null");
+                cleanupAndFail(token, "get_media_projection_null");
                 return;
             }
             // Required on Android 14 (API 34) BEFORE createVirtualDisplay.
@@ -161,6 +178,12 @@ public final class ScreenRecordService extends Service {
             recorder.setOutputFile(outputPath);
             recorder.prepare();
 
+            if (!ScreenRecorder.isSessionTokenCurrent(token)) {
+                Log.i(ScreenRecorder.TAG, "Cancelled before VirtualDisplay/recorder.start, releasing cleanly");
+                stopRecordingInternal("");
+                return;
+            }
+
             virtualDisplay = projection.createVirtualDisplay(
                     "ABPlayerFieldDebug",
                     recW, recH, dpi,
@@ -172,10 +195,12 @@ public final class ScreenRecordService extends Service {
             recorder.start();
             recording = true;
             startElapsedMs = SystemClock.elapsedRealtime();
-            ScreenRecorder.onRecordingStarted(recW + "x" + recH, startElapsedMs);
+            if (!ScreenRecorder.onRecordingStarted(token, recW + "x" + recH, startElapsedMs)) {
+                stopRecordingInternal("");
+            }
         } catch (Throwable t) {
             Log.e(ScreenRecorder.TAG, "Failed to start MediaRecorder / VirtualDisplay", t);
-            cleanupAndFail("recorder_start_failed:" + t.getClass().getSimpleName() + ":" + t.getMessage());
+            cleanupAndFail(token, "recorder_start_failed:" + t.getClass().getSimpleName() + ":" + t.getMessage());
         }
     }
 
@@ -254,11 +279,11 @@ public final class ScreenRecordService extends Service {
                 stopForeground(true);
             }
         } catch (Throwable ignored) {}
-        ScreenRecorder.onRecordingStopped(error);
+        ScreenRecorder.onRecordingStopped(currentSessionToken, error);
         stopSelf();
     }
 
-    private void cleanupAndFail(String reason) {
+    private void cleanupAndFail(long token, String reason) {
         recording = false;
         if (virtualDisplay != null) {
             try { virtualDisplay.release(); } catch (Throwable ignored) {}
@@ -278,7 +303,7 @@ public final class ScreenRecordService extends Service {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE);
         } catch (Throwable ignored) {}
-        ScreenRecorder.fail(reason);
+        ScreenRecorder.fail(token, reason);
         stopSelf();
     }
 

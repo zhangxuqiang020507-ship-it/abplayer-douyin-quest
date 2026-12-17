@@ -46,6 +46,12 @@ uniform sampler2D uHeldUV;
 uniform float uSyncPulse;
 uniform float uSyncWave;
 uniform float uOutwardPad;
+// Per-frame precomputed videoAlpha constants from VideoOutput.java:
+// uAlphaA = (k, q, max(feather, 0.00001), separator), uAlphaB = (innerRatio, f0, kRel, relight).
+uniform vec4 uAlphaA;
+uniform vec4 uAlphaB;
+// > 0.5 when pure 2D flat overlay renders only the left half (w/2 x h) of the SBS surface.
+uniform float uMonoHalf;
 
 #ifdef ABPLAYER_FX_TUNING
 uniform float uFxBand;
@@ -87,31 +93,52 @@ float videoAlpha(vec2 eyeUV, float overlapCrop) {
     float r = uCornerRNorm;
     float dx = abs(nx) - (halfMaskWidth - r);
     float dy = abs(ny) - (0.5 - r);
+
+    // Complement the SpatialVideoGlowing pass in Unity's eye buffer.
+    float k, q, feather, separator, innerRatio, f0, kRel, relight;
+    if (uAlphaA.z > 0.0) {
+        k = uAlphaA.x;
+        q = uAlphaA.y;
+        feather = uAlphaA.z;
+        separator = uAlphaA.w;
+        innerRatio = uAlphaB.x;
+        f0 = uAlphaB.y;
+        kRel = uAlphaB.z;
+        relight = uAlphaB.w;
+    } else {
+        float immersive = clamp(uImmersive, 0.0, 1.0);
+        float slider = clamp(uSliderValue, 0.0, 1.0);
+        relight = clamp(uRelightBlend, 0.0, 1.0);
+        float invHeight = 0.084 / max(uFeatherWidth, 0.001);
+        k = mix(16.0, 1.5 + 3.5 * (1.0 - slider), immersive) * invHeight;
+        q = mix(0.4, 0.3, immersive);
+        innerRatio = (1.0 - 0.6 * (1.0 - slider)) * immersive;
+        feather = max(mix(uFeatherWidth, uFeatherWidth * (0.2 / 0.084), immersive) * mix(1.0, 0.64, relight), 0.00001);
+        separator = -2.0 * q / (k * (1.0 - q));
+        f0 = mix(0.26, 0.34, immersive);
+        kRel = mix(18.0, 6.0 + 6.0 * (1.0 - slider), immersive) * invHeight;
+    }
+
+    // Fast opaque-interior early-out (0.0 error verified against full SDF):
+    // when dx < opaqueLimit && dy < opaqueLimit, dist is guaranteed strictly below both thresholds.
+    float sepLimit = separator * (1.0 - innerRatio);
+    float opaqueLimit = min(-feather, sepLimit);
+    if (dx < opaqueLimit && dy < opaqueLimit) return 1.0;
+
     float externalDist = length(max(vec2(dx, dy), 0.0)) - r;
     float diff = dx - dy;
     float internalCorner = -0.5 * (sqrt(max(2.0 * r * r - diff * diff, 0.0)) - dx - dy);
     float internalDist = abs(diff) < r ? internalCorner : -min(abs(dx - r), abs(dy - r));
     float dist = externalDist > 0.0 ? externalDist : internalDist;
+    if (dist <= -feather && dist < sepLimit) return 1.0;
 
-    // Complement the SpatialVideoGlowing pass in Unity's eye buffer.
-    float immersive = clamp(uImmersive, 0.0, 1.0);
-    float slider = clamp(uSliderValue, 0.0, 1.0);
-    float relight = clamp(uRelightBlend, 0.0, 1.0);
-    float invHeight = 0.084 / max(uFeatherWidth, 0.001);
-    float k = mix(16.0, 1.5 + 3.5 * (1.0 - slider), immersive) * invHeight;
-    float q = mix(0.4, 0.3, immersive);
-    float innerRatio = (1.0 - 0.6 * (1.0 - slider)) * immersive;
-    float feather = mix(uFeatherWidth, uFeatherWidth * (0.2 / 0.084), immersive) * mix(1.0, 0.64, relight);
-    float glow = 1.0 - clamp(-dist / max(feather, 0.00001), 0.0, 1.0);
+    float glow = 1.0 - clamp(-dist / feather, 0.0, 1.0);
     float screen = 1.0 - (4.0 * glow * glow * glow - 3.0 * glow * glow * glow * glow);
-    float separator = -2.0 * q / (k * (1.0 - q));
     float distanceToEdge = dist + separator * innerRatio;
     float outer = (1.0 - q) / (1.0 + k * distanceToEdge);
     float numerator = k * distanceToEdge * (1.0 - q) + 2.0 * q;
     float inner = distanceToEdge < separator ? 1.0 : 1.0 - numerator * numerator / (4.0 * q);
     float totalOrig = clamp(distanceToEdge > 0.0 ? outer : inner, 0.0, 1.0);
-    float f0 = mix(0.26, 0.34, immersive);
-    float kRel = mix(18.0, 6.0 + 6.0 * (1.0 - slider), immersive) * invHeight;
     float totalRel = dist > 0.0 ? f0 / (1.0 + kRel * dist) : (1.0 - (1.0 - f0) * glow * glow);
     float total = mix(totalOrig, totalRel, relight);
     float passthroughAlpha = (1.0 - screen) * total;
@@ -243,14 +270,15 @@ void main() {
                    uLayout < 1.5 ? vec2(0.5, 1.0) : vec2(1.0, 0.5);
     bool lighting = uOutput > 1.5;
     bool monoFullRgb = uOutput > 3.5;
+    bool monoHalf = uOutput < 0.5 && uMonoHalf > 0.5;
     // EGL writes OpenGL bottom (vTexCoord.y = 1) to AHardwareBuffer row 0,
     // while Unity Vulkan CreateExternalTexture samples row 0 at uv.y = 1 (top).
     vec2 uv = lighting ? vec2(vTexCoord.x, 1.0-vTexCoord.y) : vTexCoord;
-    float eye = monoFullRgb ? 0.0 :
+    float eye = monoFullRgb || monoHalf ? 0.0 :
                 lighting ? (uLayout < 1.5 ? step(0.5, uv.x) : step(0.5, uv.y))
                          : step(0.5, vTexCoord.x);
     vec2 eyeMin = (1.0-eyeSize) * eye;
-    vec2 eyeUV = monoFullRgb ? uv :
+    vec2 eyeUV = monoFullRgb || monoHalf ? uv :
                  lighting ? (uv-eyeMin)/eyeSize : vec2(fract(vTexCoord.x*2.0), vTexCoord.y);
     bool singleEye = uFlatten >= 1.0 && uLayout > 0.5;
     if (singleEye) { eye = FX_MONO_EYE; eyeMin = (1.0-eyeSize) * eye; }

@@ -330,8 +330,9 @@ namespace ABPlayer
                 !transition.PrepareSource(glassCapture, ResolveEyePosition())) return true;
 
             RequestPrefab(null);
+            float transitionFloorY = ResolveFloorY(prefab);
             bool started = transition.Begin(activeDescriptor, next,
-                ResolveTransitionOriginDirection(), ResolveFloorY(), CodeRainEnabled);
+                ResolveTransitionOriginDirection(), transitionFloorY, CodeRainEnabled);
             if (started && (activeAdapter is FixedVenueAdapter ||
                 (prefab && prefab.TryGetComponent<FixedVenueAdapter>(out _))))
                 SetScreenReplacement(true);
@@ -342,15 +343,21 @@ namespace ABPlayer
             return true;
         }
 
-        float ResolveFloorY()
+        float ResolveFloorY(GameObject targetPrefab = null)
         {
             var rig = ABPlayer.Interaction.CommonData.GetOVRCameraRig();
             Transform head = rig && rig.centerEyeAnchor ? rig.centerEyeAnchor : (Camera.main ? Camera.main.transform : null);
             Transform trackingSpace = rig ? rig.trackingSpace : null;
             Vector3 headPos = head ? head.position : new Vector3(0f, 1.55f, 0f);
-            return trackingSpace && (headPos.y - trackingSpace.position.y) > 0.65f
+            float floorY = trackingSpace && (headPos.y - trackingSpace.position.y) > 0.65f
                 ? trackingSpace.position.y
                 : headPos.y - 1.55f;
+            if (targetPrefab && targetPrefab.TryGetComponent(out VirtualEnvironmentAdapter targetAdapter) &&
+                targetAdapter.MinimumEyeHeight > 0f)
+            {
+                floorY = Mathf.Min(floorY, headPos.y - targetAdapter.MinimumEyeHeight);
+            }
+            return floorY;
         }
 
         Vector3 ResolveTransitionOriginDirection()
@@ -440,6 +447,7 @@ namespace ABPlayer
                 filmSampler?.ReleaseMirror();
                 glassCapture?.ReleaseRenderTextures();
                 SpatialAudioBridge.ClearEnvironmentReverb();
+                Debug.Log($"[ABPlayerEnv] Active: {next.id} (passthrough=True)");
                 return;
             }
             if (!prefab.TryGetComponent<FixedVenueAdapter>(out _))
@@ -466,6 +474,7 @@ namespace ABPlayer
             var ctx = new EnvironmentEnterContext(next, activeEnvironmentInstance.transform, this);
             activeAdapter.OnEnvironmentEnter(in ctx);
             activeAdapter.OnFilmLinkChanged(filmLinkEnabled);
+            Debug.Log($"[ABPlayerEnv] Active: {next.id} (passthrough=False)");
 
             if (hiddenForPano)
             {
@@ -656,6 +665,8 @@ namespace ABPlayer
             Quaternion yaw = Quaternion.LookRotation(flatForward.normalized, Vector3.up);
 
             if (envRoot.TryGetComponent(out FixedVenueAdapter venue)) floorY = headPos.y - FixedVenueAdapter.EyeHeight;
+            else if (envRoot.TryGetComponent(out VirtualEnvironmentAdapter envAdapter) && envAdapter.MinimumEyeHeight > 0f)
+                floorY = Mathf.Min(floorY, headPos.y - envAdapter.MinimumEyeHeight);
             envRoot.SetPositionAndRotation(new Vector3(headPos.x, floorY, headPos.z), yaw);
             if (venue) venue.AlignControls();
             envRoot.localScale = Vector3.one;

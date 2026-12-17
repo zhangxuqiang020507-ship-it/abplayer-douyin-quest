@@ -9,14 +9,16 @@ namespace ABPlayer
 {
     /// <summary>
     /// Owns Bilibili Protobuf danmaku loading (lazy 6-minute segment fetching + prefetch),
-    /// budgeted rare-glyph pre-warming (&lt;= 3 chars/frame), spatial collision-free scheduling,
-    /// and strict above-screen sky-band rendering (Flat 2D/3D and Curved Pano Sky-Band)
-    /// via a single-mesh batched SDF renderer (zero Canvas, zero extra OVROverlay slots).
+    /// budgeted rare-glyph pre-warming (&lt;= 3 chars/frame), dual-mode scheduling
+    /// (default Dual-Wing live-chat bubbles or optional Z-floated Overlay scrolling/fixed danmaku
+    /// with frustum width compensation for 2D/3D and curved pano projection),
+    /// rendered via a single-mesh batched SDF renderer (zero Canvas, zero extra OVROverlay slots).
     /// </summary>
     [DefaultExecutionOrder(100)] // Follow environment (85) and flat video (95) visibility this frame.
     public sealed class DanmakuController : MonoBehaviour
     {
         const string EnabledPrefsKey = "ABPlayer.Danmaku.Enabled";
+        const string DisplayModePrefsKey = "ABPlayer.Danmaku.DisplayMode";
         const string LaneCountPrefsKey = "ABPlayer.Danmaku.LaneCount";
         const string OpacityTierPrefsKey = "ABPlayer.Danmaku.OpacityTier";
         const string SpeedTierPrefsKey = "ABPlayer.Danmaku.SpeedTier";
@@ -36,6 +38,11 @@ namespace ABPlayer
         const float PanoRadiusMeters = 2.15f;
         const float PanoWingSpanDeg = 22f;
         const float PanoMinElevDeg = -8f;
+        const float Overlay2DPullMeters = 0.04f;
+        const float Overlay3DPullMeters = 0.14f;
+        const float PanoOverlayRadius2DMeters = 2.10f;
+        const float PanoOverlayRadius3DMeters = 1.94f;
+        const float PanoOverlayHalfAzimuthDeg = 36f;
         const int MaxPrewarmCharsPerFrame = 3;
 
         CatalogHomeView home;
@@ -48,6 +55,7 @@ namespace ABPlayer
         DanmakuMeshRenderer meshRenderer;
 
         bool enabledPref = true;
+        DanmakuDisplayMode displayMode = DanmakuDisplayMode.DualWing;
         int laneCountPref = 5;
         int opacityTier = 2;
         int speedTier = 1;
@@ -79,12 +87,20 @@ namespace ABPlayer
         readonly HashSet<char> prewarmSeen = new();
         Func<string, float, float> cachedMeasureWidth;
 
-        // Spatial placement state (dual-wing live-stream flanks)
+        // Spatial placement state (dual-wing flanks & Z-floated overlay mode)
         float lastBandWidthMeters = 0.52f;
         float lastLaneHeightMeters = 0.068f;
         float lastInnerEdgeOffsetMeters = 0.62f;
         float lastWingBottomOffsetMeters = -0.22f;
+        float lastOverlayLanePitchMeters = 0.068f;
+        float lastOverlayTopYOffsetMeters = 0.32f;
+        float lastOverlayPullMeters;
+        float smoothedOverlayPullMeters;
+        bool overlayPullInitialized;
         bool lastCurvedMode;
+        float lastPanoRadiusMeters = PanoRadiusMeters;
+        float lastPanoHalfAzimuthDeg = PanoOverlayHalfAzimuthDeg;
+        float lastPanoMinElevDeg = PanoMinElevDeg;
         float lastPanoMaxElevDeg = 14f;
         float panoBandYaw;
         float panoBandDownPitch;
@@ -94,6 +110,9 @@ namespace ABPlayer
         public event Action Changed;
 
         public bool Enabled => enabledPref;
+        public DanmakuDisplayMode DisplayMode => displayMode;
+        public bool IsOverlayMode => displayMode == DanmakuDisplayMode.Overlay;
+        public bool IsStereoVideoActive => (manager && manager.DisplaysStereo) || (player && player.OnDevice3DActive);
         public int LaneCount => laneCountPref;
         public int OpacityTier => opacityTier;
         public int SpeedTier => speedTier;
@@ -113,6 +132,8 @@ namespace ABPlayer
         public DanmakuMeshRenderer MeshRenderer => meshRenderer;
         public float LastWingEdgeClearanceMeters => lastWingEdgeClearanceMeters;
         public float LastFlatBandBottomOffsetAboveScreen => lastWingEdgeClearanceMeters;
+        public float LastOverlayPullMeters => lastOverlayPullMeters;
+        public float LastOverlayBandWidthMeters => lastBandWidthMeters;
         public bool IsShowingDanmaku => meshRenderer != null && meshRenderer.Visible && layoutEngine.ActiveCount > 0;
 
         internal void Initialize(CatalogHomeView catalog, MyVulkanSurfacePlugin videoPlayer,
@@ -146,6 +167,10 @@ namespace ABPlayer
         {
             if (!CanPersist()) return;
             enabledPref = PlayerPrefs.GetInt(EnabledPrefsKey, 1) != 0;
+            int savedMode = PlayerPrefs.GetInt(DisplayModePrefsKey, (int)DanmakuDisplayMode.DualWing);
+            displayMode = savedMode == (int)DanmakuDisplayMode.Overlay
+                ? DanmakuDisplayMode.Overlay
+                : DanmakuDisplayMode.DualWing;
             int savedLanes = PlayerPrefs.GetInt(LaneCountPrefsKey, 5);
             laneCountPref = savedLanes is 3 or 5 or 8 ? savedLanes : 5;
             opacityTier = Mathf.Clamp(PlayerPrefs.GetInt(OpacityTierPrefsKey, 2), 0, OpacityValues.Length - 1);
@@ -161,6 +186,7 @@ namespace ABPlayer
         {
             if (!CanPersist()) return;
             PlayerPrefs.SetInt(EnabledPrefsKey, enabledPref ? 1 : 0);
+            PlayerPrefs.SetInt(DisplayModePrefsKey, (int)displayMode);
             PlayerPrefs.SetInt(LaneCountPrefsKey, laneCountPref);
             PlayerPrefs.SetInt(OpacityTierPrefsKey, opacityTier);
             PlayerPrefs.SetInt(SpeedTierPrefsKey, speedTier);
@@ -174,7 +200,9 @@ namespace ABPlayer
 
         void ApplyPreferencesToEngine()
         {
-            layoutEngine.LaneCount = laneCountPref;
+            layoutEngine.DisplayMode = displayMode;
+            if (displayMode == DanmakuDisplayMode.DualWing)
+                layoutEngine.LaneCount = laneCountPref;
             layoutEngine.Opacity = OpacityValues[opacityTier];
             layoutEngine.SpeedMultiplier = SpeedValues[speedTier];
             layoutEngine.FontSizeScale = FontSizeValues[fontSizeTier];
@@ -182,6 +210,19 @@ namespace ABPlayer
             layoutEngine.AllowBottom = !blockBottom;
             layoutEngine.AllowColor = !blockColor;
             layoutEngine.MinWeight = smartShieldWeight;
+        }
+
+        public void SetDisplayMode(DanmakuDisplayMode mode)
+        {
+            if (displayMode == mode) return;
+            displayMode = mode;
+            overlayPullInitialized = false;
+            lastOverlayPullMeters = 0f;
+            ApplyPreferencesToEngine();
+            SavePreferences();
+            meshRenderer?.ClearMesh();
+            RefreshStatusSummary();
+            Changed?.Invoke();
         }
 
         public void SetEnabled(bool value)
@@ -215,6 +256,7 @@ namespace ABPlayer
             laneCountPref = normalized;
             ApplyPreferencesToEngine();
             SavePreferences();
+            RefreshStatusSummary();
             Changed?.Invoke();
         }
 
@@ -601,6 +643,12 @@ namespace ABPlayer
             }
         }
 
+        static float GetOverlayAreaFraction(int laneChoice) =>
+            laneChoice <= 3 ? 0.28f : (laneChoice >= 8 ? 0.84f : 0.50f);
+
+        static string GetOverlayAreaLabel(int laneChoice) =>
+            laneChoice <= 3 ? "1/4 屏" : (laneChoice >= 8 ? "全屏" : "半屏");
+
         void RefreshStatusSummary()
         {
             if (!enabledPref)
@@ -619,7 +667,11 @@ namespace ABPlayer
                 return;
             }
             if (layoutEngine.LoadedCount > 0)
-                statusMessage = $"已加载 {layoutEngine.LoadedCount} 条弹幕 · 双翼每侧 {laneCountPref} 行";
+            {
+                statusMessage = displayMode == DanmakuDisplayMode.Overlay
+                    ? $"已加载 {layoutEngine.LoadedCount} 条弹幕 · 常规 {GetOverlayAreaLabel(laneCountPref)}"
+                    : $"已加载 {layoutEngine.LoadedCount} 条弹幕 · 双翼每侧 {laneCountPref} 行";
+            }
             else if (inFlightSegments.Count > 0)
                 statusMessage = "正在加载弹幕…";
             else
@@ -668,23 +720,41 @@ namespace ABPlayer
                 playbackSpeed,
                 cachedMeasureWidth);
 
-            if (active.Count == 0 || layoutEngine.BreathAlpha <= 0.005f)
+            if (active.Count == 0 || (displayMode == DanmakuDisplayMode.DualWing && layoutEngine.BreathAlpha <= 0.005f))
             {
                 meshRenderer.ClearMesh();
                 return;
             }
 
-            meshRenderer.RebuildMesh(
-                active,
-                layoutEngine.LaneCount,
-                wingW,
-                baseRowH,
-                lastInnerEdgeOffsetMeters,
-                lastWingBottomOffsetMeters,
-                layoutEngine.FontSizeScale,
-                lastCurvedMode,
-                PanoMinElevDeg,
-                lastPanoMaxElevDeg);
+            if (displayMode == DanmakuDisplayMode.Overlay)
+            {
+                meshRenderer.RebuildOverlayMesh(
+                    active,
+                    layoutEngine.LaneCount,
+                    wingW,
+                    lastOverlayLanePitchMeters,
+                    baseRowH,
+                    lastOverlayTopYOffsetMeters,
+                    lastCurvedMode,
+                    lastPanoRadiusMeters,
+                    lastPanoHalfAzimuthDeg,
+                    lastPanoMinElevDeg,
+                    lastPanoMaxElevDeg);
+            }
+            else
+            {
+                meshRenderer.RebuildMesh(
+                    active,
+                    layoutEngine.LaneCount,
+                    wingW,
+                    baseRowH,
+                    lastInnerEdgeOffsetMeters,
+                    lastWingBottomOffsetMeters,
+                    layoutEngine.FontSizeScale,
+                    lastCurvedMode,
+                    PanoMinElevDeg,
+                    lastPanoMaxElevDeg);
+            }
         }
 
         Transform ResolveHead()
@@ -703,14 +773,22 @@ namespace ABPlayer
         }
 
         /// <summary>
-        /// Places the single-mesh dual-wing live-stream danmaku flanks strictly outside the left and right
-        /// edges of the screen in Flat 2D/3D mode (eye-level foveated sweet spot, canted inward toward viewer),
-        /// or on left/right peripheral arcs in VR180/VR360 Pano mode.
+        /// Places the single-mesh danmaku geometry in world space:
+        /// - DualWing mode: strictly outside left/right screen edges (Flat) or peripheral arcs (Pano).
+        /// - Overlay mode: Z-floated forward of the screen (2D ~4cm, 3D ~14cm) with frustum scaling
+        ///   so horizontal width and angular font size match the screen cleanly, or forward curved arc (Pano).
         /// </summary>
         bool UpdateWorldPlacement()
         {
             var meshTx = meshRenderer?.Transform;
             if (!meshTx) return false;
+
+            if (displayMode == DanmakuDisplayMode.Overlay)
+            {
+                return (player && player.IsPanoMode.Value)
+                    ? UpdateOverlayPanoPlacement(meshTx)
+                    : UpdateOverlayFlatPlacement(meshTx);
+            }
 
             if (player && player.IsPanoMode.Value)
                 return UpdatePanoPlacement(meshTx);
@@ -736,16 +814,79 @@ namespace ABPlayer
             lastWingBottomOffsetMeters = wingBottomY;
             lastBandWidthMeters = wingW;
             lastLaneHeightMeters = baseRowH;
+            lastOverlayPullMeters = 0f;
             lastCurvedMode = false;
             lastWingEdgeClearanceMeters = wingGap;
+            layoutEngine.LaneCount = laneCountPref;
             return true;
         }
 
-        bool UpdatePanoPlacement(Transform meshTx)
+        bool UpdateOverlayFlatPlacement(Transform meshTx)
         {
-            var head = ResolveHead();
-            if (!head) return false;
+            var screen = ResolveFlatScreen();
+            if (!screen) return false;
 
+            float screenW = Mathf.Max(0.4f, Mathf.Abs(screen.lossyScale.x));
+            float screenH = Mathf.Max(0.25f, Mathf.Abs(screen.lossyScale.y));
+            float venueScale = Mathf.Max(0.5f, FixedVenueAdapter.ActiveScreenScale);
+            bool isStereo = IsStereoVideoActive;
+
+            var head = ResolveHead();
+            float eyeDist = head
+                ? Vector3.Dot(screen.position - head.position, screen.forward)
+                : Mathf.Max(1.6f, 2.0f * venueScale);
+            if (!float.IsFinite(eyeDist) || eyeDist < 0.45f)
+                eyeDist = Mathf.Max(0.45f, head ? Vector3.Distance(head.position, screen.position) : 2.0f * venueScale);
+
+            // Float forward of the video plane (2D ~4cm, 3D ~14cm, scaled gently for large fixed venues)
+            // while staying strictly behind a comfortable minimum eye distance.
+            float rawTargetPull = (isStereo ? Overlay3DPullMeters : Overlay2DPullMeters) * Mathf.Max(1f, venueScale);
+            float maxSafePull = Mathf.Max(0.03f, Mathf.Min(eyeDist * (isStereo ? 0.30f : 0.20f), eyeDist - 0.35f));
+            float targetPull = Mathf.Clamp(rawTargetPull, 0.025f, maxSafePull);
+
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 1f / 20f);
+            if (!overlayPullInitialized)
+            {
+                smoothedOverlayPullMeters = targetPull;
+                overlayPullInitialized = true;
+            }
+            else
+            {
+                float lerp = dt > 0f ? (1f - Mathf.Exp(-10f * dt)) : 1f;
+                smoothedOverlayPullMeters = Mathf.Lerp(smoothedOverlayPullMeters, targetPull, lerp);
+                if (Mathf.Abs(smoothedOverlayPullMeters - targetPull) < 0.0008f)
+                    smoothedOverlayPullMeters = targetPull;
+            }
+
+            // Frustum compensation so the Z-floated band aligns cleanly with the screen edges
+            // and maintains consistent angular font size across 2D and 3D viewing depths.
+            float frustumScale = Mathf.Clamp((eyeDist - smoothedOverlayPullMeters) / Mathf.Max(0.45f, eyeDist), 0.65f, 1.0f);
+            float effectiveW = screenW * frustumScale * 0.96f;
+            float effectiveH = screenH * frustumScale;
+            float topInset = effectiveH * 0.03f;
+            float areaHeight = Mathf.Max(0.08f, (effectiveH - topInset) * GetOverlayAreaFraction(laneCountPref));
+
+            float baseRowH = Mathf.Clamp(effectiveH * 0.082f, 0.036f * venueScale, 0.115f * venueScale);
+            float nominalGlyphH = Mathf.Max(0.011f, baseRowH * 0.72f * Mathf.Clamp(layoutEngine.FontSizeScale, 0.38f, 1.60f));
+            float lanePitch = Mathf.Max(0.018f, nominalGlyphH * 1.36f);
+            int computedLanes = Mathf.Clamp(Mathf.FloorToInt(areaHeight / lanePitch), 2, DanmakuLayoutEngine.MaxLanes);
+
+            Vector3 origin = screen.position - screen.forward * smoothedOverlayPullMeters;
+            meshTx.SetPositionAndRotation(origin, screen.rotation);
+
+            lastBandWidthMeters = effectiveW;
+            lastLaneHeightMeters = baseRowH;
+            lastOverlayLanePitchMeters = lanePitch;
+            lastOverlayTopYOffsetMeters = effectiveH * 0.5f - topInset;
+            lastOverlayPullMeters = smoothedOverlayPullMeters;
+            lastCurvedMode = false;
+            lastWingEdgeClearanceMeters = 0f;
+            layoutEngine.LaneCount = computedLanes;
+            return true;
+        }
+
+        void UpdatePanoHeadAnchor(Transform head)
+        {
             Vector3 fwd = head.forward.sqrMagnitude > 1e-6f ? head.forward.normalized : Vector3.forward;
             Vector3 flatFwd = Vector3.ProjectOnPlane(fwd, Vector3.up);
             if (flatFwd.sqrMagnitude < 1e-4f) flatFwd = Vector3.forward;
@@ -769,6 +910,53 @@ namespace ABPlayer
                 if (Mathf.Abs(deltaPitch) > 12f)
                     panoBandDownPitch = Mathf.MoveTowards(panoBandDownPitch, desiredDownPitch, Mathf.Abs(deltaPitch) * Mathf.Min(1f, dt * 3.8f));
             }
+        }
+
+        bool UpdateOverlayPanoPlacement(Transform meshTx)
+        {
+            var head = ResolveHead();
+            if (!head) return false;
+
+            UpdatePanoHeadAnchor(head);
+            bool isStereo = IsStereoVideoActive;
+            float radius = isStereo ? PanoOverlayRadius3DMeters : PanoOverlayRadius2DMeters;
+            float minElevDeg = laneCountPref <= 3 ? 8f : (laneCountPref >= 8 ? -14f : 0f);
+            float maxElevDeg = laneCountPref <= 3 ? 22f : 24f;
+            float elevSpanRad = Mathf.Max(0.10f, (maxElevDeg - minElevDeg) * Mathf.Deg2Rad);
+
+            float bandW = radius * (PanoOverlayHalfAzimuthDeg * 2f * Mathf.Deg2Rad);
+            float bandH = radius * elevSpanRad;
+            float baseRowH = Mathf.Clamp(radius * 0.048f, 0.06f, 0.12f);
+            float nominalGlyphH = Mathf.Max(0.014f, baseRowH * 0.72f * Mathf.Clamp(layoutEngine.FontSizeScale, 0.38f, 1.60f));
+            float lanePitch = Mathf.Max(0.025f, nominalGlyphH * 1.38f);
+            int computedLanes = Mathf.Clamp(Mathf.FloorToInt(bandH / lanePitch), 2, DanmakuLayoutEngine.MaxLanes);
+            float fittedPitch = bandH / computedLanes;
+
+            Quaternion bandRot = Quaternion.Euler(panoBandDownPitch, panoBandYaw, 0f);
+            meshTx.SetPositionAndRotation(head.position, bandRot);
+
+            lastBandWidthMeters = bandW;
+            lastLaneHeightMeters = baseRowH;
+            lastOverlayLanePitchMeters = fittedPitch;
+            lastOverlayTopYOffsetMeters = bandH;
+            lastOverlayPullMeters = isStereo ? Overlay3DPullMeters : Overlay2DPullMeters;
+            lastPanoRadiusMeters = radius;
+            lastPanoHalfAzimuthDeg = PanoOverlayHalfAzimuthDeg;
+            lastPanoMinElevDeg = minElevDeg;
+            lastPanoMaxElevDeg = maxElevDeg;
+            lastCurvedMode = true;
+            lastWingEdgeClearanceMeters = 0f;
+            layoutEngine.LaneCount = computedLanes;
+            return true;
+        }
+
+        bool UpdatePanoPlacement(Transform meshTx)
+        {
+            var head = ResolveHead();
+            if (!head) return false;
+
+            UpdatePanoHeadAnchor(head);
+            layoutEngine.LaneCount = laneCountPref;
 
             float maxElevDeg = Mathf.Clamp(PanoMinElevDeg + layoutEngine.LaneCount * 3.2f, 6f, 20f);
             float elevSpanRad = (maxElevDeg - PanoMinElevDeg) * Mathf.Deg2Rad;
@@ -780,6 +968,9 @@ namespace ABPlayer
             lastWingBottomOffsetMeters = 0f;
             lastBandWidthMeters = PanoRadiusMeters * (PanoWingSpanDeg * Mathf.Deg2Rad);
             lastLaneHeightMeters = (PanoRadiusMeters * elevSpanRad) / Mathf.Max(1, layoutEngine.LaneCount);
+            lastOverlayPullMeters = 0f;
+            lastPanoRadiusMeters = PanoRadiusMeters;
+            lastPanoMinElevDeg = PanoMinElevDeg;
             lastPanoMaxElevDeg = maxElevDeg;
             lastCurvedMode = true;
             lastWingEdgeClearanceMeters = 0.25f;

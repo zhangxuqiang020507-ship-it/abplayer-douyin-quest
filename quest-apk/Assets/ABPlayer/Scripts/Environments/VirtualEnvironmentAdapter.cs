@@ -52,6 +52,13 @@ namespace ABPlayer
 
         readonly List<Material> ownedQueueClones = new List<Material>();
 
+        /// <summary>
+        /// Optional minimum camera eye height (meters above environment floor) so seated or
+        /// reclined users stay comfortably above tall ground cover such as meadow/wheat blades.
+        /// Standing users taller than this value keep their true physical floor.
+        /// </summary>
+        public virtual float MinimumEyeHeight => 0f;
+
         public virtual void OnEnvironmentEnter(in EnvironmentEnterContext context) { }
         public virtual void OnEnvironmentFrame(in EnvironmentFilmFrame frame) { }
         public virtual void OnFilmLinkChanged(bool enabled) { }

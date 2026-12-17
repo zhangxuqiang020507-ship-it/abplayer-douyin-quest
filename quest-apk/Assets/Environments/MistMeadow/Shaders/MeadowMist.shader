@@ -56,7 +56,9 @@ Shader "Mist Meadow/Valley Mist"
                 half core = saturate(1-centre*centre);
                 half rim = smoothstep(0,0.21h,min(i.bank.z,1-i.bank.z));
                 half alpha = saturate(core*core*rim*smoothstep(0.21h,0.68h,pattern)*i.light.a*_Opacity);
-                half3 mistCol = MeadowApplyAtmosphere(i.light.rgb) + MeadowFilmMistLight(i.worldPos, normalize(i.worldPos - _WorldSpaceCameraPos));
+                half3 mistCol = MeadowApplyAtmosphere(i.light.rgb);
+                if (_MeadowScreenCenter.w > 0.001)
+                    mistCol += MeadowFilmMistLight(i.worldPos, normalize(i.worldPos - _WorldSpaceCameraPos));
                 return half4(MeadowSoftClamp(mistCol), saturate(alpha * (1.0h + 1.4h * _MeadowArrivalMist)));
             }
             ENDCG

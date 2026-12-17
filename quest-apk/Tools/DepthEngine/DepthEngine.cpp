@@ -316,13 +316,21 @@ struct LiteRtSession {
 
         double t0 = now_ms();
         std::string lib_dir = !runtime_lib_dir.empty() ? runtime_lib_dir : api.detected_lib_dir;
-        LiteRtEnvOption env_opts[1]{};
+        LiteRtEnvOption env_opts[2]{};
         int num_env_opts = 0;
-        if (!lib_dir.empty()) {
-            env_opts[0].tag = kLiteRtEnvOptionTagRuntimeLibraryDir;
-            env_opts[0].value.type = kLiteRtAnyTypeString;
-            env_opts[0].value.str_value = lib_dir.c_str();
-            num_env_opts = 1;
+        if (want_gpu) {
+            if (!lib_dir.empty()) {
+                env_opts[num_env_opts].tag = kLiteRtEnvOptionTagRuntimeLibraryDir;
+                env_opts[num_env_opts].value.type = kLiteRtAnyTypeString;
+                env_opts[num_env_opts].value.str_value = lib_dir.c_str();
+                num_env_opts++;
+            }
+        } else {
+            // Avoid auto-registering/loading libLiteRtClGlAccelerator.so on CPU-only inference.
+            env_opts[num_env_opts].tag = kLiteRtEnvOptionTagAutoRegisterAccelerators;
+            env_opts[num_env_opts].value.type = kLiteRtAnyTypeInt;
+            env_opts[num_env_opts].value.int_value = static_cast<int64_t>(kLiteRtHwAcceleratorCpu);
+            num_env_opts++;
         }
         LiteRtStatus st = api.CreateEnvironment(num_env_opts, num_env_opts ? env_opts : nullptr, &env);
         if (st != kLiteRtStatusOk) {

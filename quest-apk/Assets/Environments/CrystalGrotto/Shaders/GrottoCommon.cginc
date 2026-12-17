@@ -42,6 +42,7 @@ half3 GrottoFilmAverage()
 // A ring of light that leaves the screen after a cut or flash and fades as it spreads.
 half GrottoWave(float3 p)
 {
+    if (_GrottoPulse.w <= 0.0005) return 0;
     float front = _GrottoPulse.z * _GrottoGlow.w;
     float x = (distance(p, _GrottoWaveOrigin.xyz) - front) / (0.9 + front * 0.12);
     return _GrottoPulse.w * exp(-x * x) * exp(-_GrottoPulse.z * 0.3);

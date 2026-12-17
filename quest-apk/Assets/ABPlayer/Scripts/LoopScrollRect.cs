@@ -270,6 +270,14 @@ namespace ABPlayer
     public abstract class LoopScrollRect : LoopScrollRectBase,
         IInitializePotentialDragHandler, IBeginDragHandler, IDragHandler, IEndDragHandler, IScrollHandler
     {
+        private bool m_FirstDragFrame;
+
+        protected override void OnDisable()
+        {
+            m_FirstDragFrame = false;
+            base.OnDisable();
+        }
+
         public virtual void OnInitializePotentialDrag(PointerEventData eventData)
         {
             if (eventData.button != PointerEventData.InputButton.Left) return;
@@ -281,6 +289,7 @@ namespace ABPlayer
             if (eventData.button != PointerEventData.InputButton.Left) return;
             if (!IsActive() || m_Content == null) return;
             m_Dragging = true;
+            m_FirstDragFrame = true;
             m_Velocity = Vector2.zero;
             RectTransformUtility.ScreenPointToLocalPointInRectangle(viewRect, eventData.position, eventData.pressEventCamera, out m_PrevDragLocalPos);
         }
@@ -292,12 +301,26 @@ namespace ABPlayer
             if (RectTransformUtility.ScreenPointToLocalPointInRectangle(viewRect, eventData.position, eventData.pressEventCamera, out Vector2 localCursor))
             {
                 Vector2 delta = localCursor - m_PrevDragLocalPos;
+                if (delta.sqrMagnitude < 1e-6f) return;
                 m_PrevDragLocalPos = localCursor;
                 Vector2 newPos = m_Content.anchoredPosition;
                 if (m_Horizontal) newPos.x += delta.x;
                 if (m_Vertical) newPos.y += delta.y;
                 float dt = Mathf.Max(0.001f, Time.unscaledDeltaTime);
-                m_Velocity = Vector2.Lerp(m_Velocity, delta / dt, 0.5f);
+                if (m_FirstDragFrame)
+                {
+                    m_FirstDragFrame = false;
+                    // Guard initial velocity seed against coalesced threshold-crossing spikes while preserving flicks.
+                    Vector2 instantVel = delta / dt;
+                    const float maxSeedSpeed = 3600f;
+                    if (instantVel.sqrMagnitude > maxSeedSpeed * maxSeedSpeed)
+                        instantVel = instantVel.normalized * maxSeedSpeed;
+                    m_Velocity = instantVel * 0.5f;
+                }
+                else
+                {
+                    m_Velocity = Vector2.Lerp(m_Velocity, delta / dt, 0.5f);
+                }
                 ClampAndSetContentAnchoredPosition(newPos);
             }
         }
@@ -306,6 +329,7 @@ namespace ABPlayer
         {
             if (eventData.button != PointerEventData.InputButton.Left) return;
             m_Dragging = false;
+            m_FirstDragFrame = false;
         }
 
         public virtual void OnScroll(PointerEventData data)

@@ -59,9 +59,15 @@ namespace ABPlayer
         void Fade(bool show)
         {
             if (!background) return;
-            if (show) background.gameObject.SetActive(true);
             float from = background.alpha, to = show ? 1f : 0f;
-            fade.Play(this, .1f, t =>
+            if (Mathf.Abs(from - to) <= 1e-4f && background.gameObject.activeSelf == show)
+            {
+                fade.Stop(this);
+                return;
+            }
+            if (show && !background.gameObject.activeSelf) background.gameObject.SetActive(true);
+            float dur = PassthroughFrostedPanel.IsHeadMovingNow() ? 0f : .1f;
+            fade.Play(this, dur, t =>
             {
                 background.alpha = Mathf.Lerp(from, to, t);
                 if (!show && t >= 1f) background.gameObject.SetActive(false);

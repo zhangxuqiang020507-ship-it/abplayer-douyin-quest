@@ -56,8 +56,12 @@ Shader "Mist Meadow/Dawn Horizon"
                 #endif
                 half3 skyline = panorama.rgb*(1-shadow*shading);
                 half haze = saturate((20-MeadowVisibility())*0.07h)*(1-cloud)*0.53h;
-                float3 worldDir = normalize(mul((float3x3)unity_ObjectToWorld, direction));
-                half3 skyCol = MeadowApplyAtmosphere(lerp(skyline,MeadowAirlight(direction),haze)) + MeadowFilmSkyGlow(worldDir);
+                half3 skyCol = MeadowApplyAtmosphere(lerp(skyline,MeadowAirlight(direction),haze));
+                if (_MeadowScreenCenter.w > 0.001)
+                {
+                    float3 worldDir = normalize(mul((float3x3)unity_ObjectToWorld, direction));
+                    skyCol += MeadowFilmSkyGlow(worldDir);
+                }
                 return half4(MeadowSoftClamp(skyCol),1);
             }
             ENDCG

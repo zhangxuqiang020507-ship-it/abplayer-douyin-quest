@@ -76,7 +76,10 @@ Shader "Mist Meadow Wheat/Wind Motes"
 
                 half fade = smoothstep(0.9, 2.6, dist) * (1.0 - smoothstep(10.5, 16.0, dist));
                 half twinkle = 0.55h + 0.45h * sin(t * 2.4 + phase * 2.1);
-                half3 tint = lerp(WheatSRGB(0.95h, 0.97h, 0.84h), WheatSRGB(1.00h, 0.90h, 0.58h), v.color.a);
+                half3 tint = lerp(
+                    WHEAT_SRGB(0.95h, 0.97h, 0.84h, 0.8933h, 0.9352h, 0.6814h),
+                    WHEAT_SRGB(1.00h, 0.90h, 0.58h, 1.0000h, 0.7931h, 0.3017h),
+                    v.color.a);
                 float3 moteWorld = mul(unity_ObjectToWorld, float4(center, 1.0)).xyz;
                 half3 moteLight = WheatApplyRuntimeAtmosphere(tint * _Intensity) + WheatFilmMistLight(moteWorld, normalize(moteWorld - _WorldSpaceCameraPos)) * 1.4h;
                 o.color = half4(WheatSoftClamp(moteLight), fade * twinkle * 0.68h);

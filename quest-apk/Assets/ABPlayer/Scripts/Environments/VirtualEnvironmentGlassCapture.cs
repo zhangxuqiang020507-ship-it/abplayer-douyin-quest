@@ -16,10 +16,11 @@ namespace ABPlayer
         const int EquirectWidth = 512;
         const int EquirectHeight = 256;
         const float SteadyFaceIntervalActiveSeconds = 0.25f;
-        const float SteadyFaceIntervalIdleSeconds = 0.60f;
+        const float SteadyFaceIntervalIdleSeconds = 1.50f;
 
         static readonly int EnvCubeId = Shader.PropertyToID("_EnvCube");
         static readonly int ExposureId = Shader.PropertyToID("_Exposure");
+        static readonly int GlassCaptureId = Shader.PropertyToID("_ABPlayerGlassCapture");
 
         Camera captureCamera;
         RenderTexture cubemap;
@@ -58,11 +59,21 @@ namespace ABPlayer
             captureCamera.useOcclusionCulling = false;
         }
 
-        public bool CaptureFace(RenderTexture target, Vector3 eyePosition, int face)
+        public bool CaptureFace(RenderTexture target, Vector3 eyePosition, int face, bool simplifyForGlass = false)
         {
             if (!captureCamera || !target || !target.IsCreated()) return false;
             captureCamera.transform.SetPositionAndRotation(eyePosition, Quaternion.identity);
-            return captureCamera.RenderToCubemap(target, 1 << face);
+            if (!simplifyForGlass)
+                return captureCamera.RenderToCubemap(target, 1 << face);
+            Shader.SetGlobalFloat(GlassCaptureId, 1f);
+            try
+            {
+                return captureCamera.RenderToCubemap(target, 1 << face);
+            }
+            finally
+            {
+                Shader.SetGlobalFloat(GlassCaptureId, 0f);
+            }
         }
 
         // Keep the previous equirect intact while collecting a complete new set.
@@ -109,7 +120,7 @@ namespace ABPlayer
             if (!hasValidCapture && pendingFaces == 0) BeginRefresh(eyePosition);
             if (roomLevel >= 0f && (pendingFaces >= 5 || !HasValidCapture)) capturedExposure = roomLevel;
             Vector3 origin = pendingFaces != 0 ? refreshEye : eyePosition;
-            if (!CaptureFace(cubemap, origin, nextFaceIndex)) return;
+            if (!CaptureFace(cubemap, origin, nextFaceIndex, simplifyForGlass: true)) return;
             nextFaceIndex = (nextFaceIndex + 1) % 6;
             if (pendingFaces != 0 && --pendingFaces != 0) return;
             bool completedBatch = coldOrExplicit || automaticRefresh;
