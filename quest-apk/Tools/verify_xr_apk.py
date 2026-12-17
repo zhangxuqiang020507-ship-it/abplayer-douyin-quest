@@ -278,10 +278,12 @@ def check_manifest(apk, debug, expected_code=None, expected_name=None):
     expected_label = "AB Player 双源版" if PACKAGE == "net.xuqiangzhang.abduo" else "AB Player"
     require(label == expected_label, f"unexpected app label {label!r}")
     if PACKAGE == "net.xuqiangzhang.abduo":
-        for kind, suffix in (("service", "DouyinVrService"), ("activity", "DouyinPanelActivity")):
+        for kind, suffix in (("activity", "DouyinPanelActivity"),):
             components = [e for e in app.findall(kind) if e.get(ANDROID + "name") == JAVA_NAMESPACE + "." + suffix]
             require(len(components) == 1 and components[0].get(ANDROID + "exported") == "false"
                     and components[0].get(ANDROID + "process") == ":douyin", "Unexpected " + suffix)
+        legacy_svc = [e for e in app.findall("service") if e.get(ANDROID + "name") == JAVA_NAMESPACE + ".DouyinVrService"]
+        require(not legacy_svc, "Legacy offscreen DouyinVrService should not be declared")
     features = {n.get(ANDROID + "name") for n in root.findall("uses-feature")}
     permissions = {n.get(ANDROID + "name") for n in root.findall("uses-permission")}
     require("oculus.software.overlay_keyboard" in features, "missing Quest overlay keyboard feature")
@@ -757,7 +759,7 @@ def audit(path, debug, expected_code=None, expected_name=None):
                 dex_count += 1
         require(not pairing_symbols, "missing Android pairing symbols: " + str(sorted(pairing_symbols)))
         if PACKAGE == "net.xuqiangzhang.abduo":
-            required.update(JAVA_NAMESPACE + "." + name for name in ("DouyinVrBridge", "DouyinVrService", "DouyinPanelActivity"))
+            required.update(JAVA_NAMESPACE + "." + name for name in ("DouyinVrBridge", "DouyinPanelActivity"))
             require({"BuildDouyinBar", "OpenDouyinLogin"} <= methods.get("ABPlayer.CatalogHomeView", set()), "Missing native Douyin toolbar")
             if code >= 5:
                 require("BuildDouyinGlyph" in methods.get("ABPlayer.CatalogRail", set()), "Missing high contrast Douyin rail glyph")

@@ -720,8 +720,8 @@ namespace ABPlayer
                             pendingAutoStartShortRandom = false;
                     }
                     // Prevent client-side filter pagination deadlock when fewer than one viewport of matches fit page 1.
-                    if(!failed && !string.IsNullOrEmpty(state.Next) && state.Items.Count<ActiveColumns*(source=="douyin"?4:2)
-                        && (source!="douyin" || added>0) && autoChainCount<(source=="douyin"?5:3) && !state.Loading)
+                    if(!failed && !string.IsNullOrEmpty(state.Next) && state.Items.Count<ActiveColumns*2
+                        && (source!="douyin" || added>0) && autoChainCount<3 && !state.Loading)
                     {
                         autoChainCount++;
                         Fetch(true);

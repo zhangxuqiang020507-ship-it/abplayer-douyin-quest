@@ -90,6 +90,16 @@ namespace ABPlayer
                    host == "bilibili.com" || host.EndsWith(".bilibili.com", System.StringComparison.Ordinal);
         }
 
+        static bool IsDouyinImageHost(string url)
+        {
+            if (!System.Uri.TryCreate(url, System.UriKind.Absolute, out var uri)) return false;
+            string host = (uri.Host ?? "").ToLowerInvariant();
+            return host.EndsWith(".douyinpic.com", System.StringComparison.Ordinal) ||
+                   host.EndsWith(".byteimg.com", System.StringComparison.Ordinal) ||
+                   host.EndsWith(".douyinstatic.com", System.StringComparison.Ordinal) ||
+                   host.EndsWith(".pstatp.com", System.StringComparison.Ordinal);
+        }
+
         static long EstimateTextureBytes(Texture2D tex)
         {
             if (!tex) return 0L;
@@ -247,6 +257,11 @@ namespace ABPlayer
                     request.SetRequestHeader("User-Agent", BilibiliClient.DefaultUserAgent);
                     if (includeBiliReferer)
                         request.SetRequestHeader("Referer", "https://www.bilibili.com/");
+                }
+                else if (IsDouyinImageHost(url))
+                {
+                    request.SetRequestHeader("User-Agent", DouyinClient.DesktopAgent);
+                    request.SetRequestHeader("Referer", "https://www.douyin.com/");
                 }
                 request.timeout = 10;
                 return request;
