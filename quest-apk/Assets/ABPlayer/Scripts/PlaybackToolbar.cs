@@ -748,8 +748,7 @@ namespace ABPlayer
 
         static void SetImmersive(bool value)
         {
-            var sync = Relighted.GetSyncShaderVariable();
-            if (sync) sync._Immersive = value ? 1 : 0;
+            Relighted.SetImmersiveHaloMode(value, persist: true);
         }
 
         public void RefreshFeedMetadata(Feed value)
@@ -773,6 +772,12 @@ namespace ABPlayer
                 if (!string.Equals(view.TopBarCreatorName.text, nextAuthor, StringComparison.Ordinal))
                     view.TopBarCreatorName.text = nextAuthor;
             }
+            string avatarUrl = !string.IsNullOrEmpty(feed.catalogMedia?.Avatar) ? feed.catalogMedia.Avatar : feed.avatar_url;
+            if (!string.IsNullOrEmpty(avatarUrl) && view.TopBarCreatorAvatar && view.TopBarCreatorAvatar.isActiveAndEnabled)
+            {
+                var net = home ? home.Network : PlayerApp.GetNetworkManager();
+                if (net) net.BindCover(view.TopBarCreatorAvatar, avatarUrl, view.DefaultCreatorAvator as Texture2D);
+            }
         }
 
         public void BindFeed(Feed value)
@@ -780,8 +785,10 @@ namespace ABPlayer
             if (!transport) return;
             bool changed = !ReferenceEquals(feed, value);
             feed = value;
+            bool haloOn = Relighted.GetImmersiveHaloMode();
             var sync = Relighted.GetSyncShaderVariable();
-            if (immersive) immersive.SetIsOnWithoutNotify(sync && sync._Immersive > 0.5f);
+            if (sync) sync._Immersive = haloOn ? 1f : 0f;
+            if (immersive) immersive.SetIsOnWithoutNotify(haloOn);
             if (changed)
             {
                 feedback = "";

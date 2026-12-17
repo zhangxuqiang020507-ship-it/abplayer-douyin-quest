@@ -22,19 +22,19 @@ namespace ABPlayer
         internal const string FallbackTitle="无标题";
         internal const string FallbackAuthor="未知作者";
         const int MaxMetaCacheEntries=512;
-        const int MaxEnrichConcurrency=2;
-        const float FailedMetaCooldownSeconds=45f;
+        const int MaxEnrichConcurrency=5;
+        const float FailedMetaCooldownSeconds=30f;
         static string cachedLiveTtwid="";
 
         internal readonly struct DouyinMeta
         {
-            public readonly string Id, Title, Author, Cover;
+            public readonly string Id, Title, Author, Cover, Avatar;
             public readonly float Duration;
-            public DouyinMeta(string id,string title,string author,string cover,float duration)
+            public DouyinMeta(string id,string title,string author,string cover,float duration,string avatar="")
             {
-                Id=id??"";Title=title??"";Author=author??"";Cover=cover??"";Duration=duration;
+                Id=id??"";Title=title??"";Author=author??"";Cover=cover??"";Duration=duration;Avatar=avatar??"";
             }
-            public bool HasUsefulData => !IsPlaceholderTitle(Title) || !IsPlaceholderAuthor(Author) || !string.IsNullOrEmpty(Cover) || Duration>0f;
+            public bool HasUsefulData => !IsPlaceholderTitle(Title) || !IsPlaceholderAuthor(Author) || !string.IsNullOrEmpty(Cover) || !string.IsNullOrEmpty(Avatar) || Duration>0f;
         }
 
         static readonly Dictionary<string,DouyinMeta> metaCache=new(StringComparer.Ordinal);
@@ -74,15 +74,46 @@ namespace ABPlayer
             if(!path.Contains(".m3u8") && !path.Contains(".flv"))return "";
             return u.Scheme=="http" ? "https://"+raw.Substring(7) : raw;
         }
+        static bool IsUnsupportedImageFormat(string path)
+        {
+            if(string.IsNullOrEmpty(path))return false;
+            string p=path.ToLowerInvariant();
+            return p.EndsWith(".webp",StringComparison.Ordinal)
+                || p.EndsWith(".avif",StringComparison.Ordinal)
+                || p.EndsWith(".heic",StringComparison.Ordinal);
+        }
+        static bool IsBlurCover(string url) => !string.IsNullOrEmpty(url) && url.IndexOf("gaosi:",StringComparison.OrdinalIgnoreCase)>=0;
+        static string PickBestImage(JArray urls)
+        {
+            if(urls==null)return "";
+            string fallback="";
+            foreach(var u in urls.Values<string>()){
+                string safe=SafeUrl(u,true);
+                if(safe.Length==0)continue;
+                if(!IsBlurCover(safe))return safe;
+                if(fallback.Length==0)fallback=safe;
+            }
+            return fallback;
+        }
         static string SafeUrl(string raw,bool image)
         {
             if(string.IsNullOrEmpty(raw)||raw.Length>4096||!Uri.TryCreate(raw,UriKind.Absolute,out var u)
                 ||u.Scheme!="https"||!u.IsDefaultPort||u.UserInfo.Length!=0)return "";
+            if(image && IsUnsupportedImageFormat(u.AbsolutePath))return "";
             string h=u.IdnHost.ToLowerInvariant();
-            bool allowed=image ? h.EndsWith(".douyinpic.com",StringComparison.Ordinal) ||
-                h.EndsWith(".byteimg.com",StringComparison.Ordinal)||h.EndsWith(".douyinstatic.com",StringComparison.Ordinal)
+            bool allowed=image
+                ? h.EndsWith(".douyinpic.com",StringComparison.Ordinal)
+                  || h.EndsWith(".byteimg.com",StringComparison.Ordinal)
+                  || h.EndsWith(".douyinstatic.com",StringComparison.Ordinal)
+                  || h.EndsWith(".pstatp.com",StringComparison.Ordinal)
                 : (h=="aweme.snssdk.com" && u.AbsolutePath.StartsWith("/aweme/v1/play",StringComparison.Ordinal))
-                || h.EndsWith(".douyinvod.com",StringComparison.Ordinal);
+                  || h.EndsWith(".douyinvod.com",StringComparison.Ordinal)
+                  || h.EndsWith(".douyincdn.com",StringComparison.Ordinal)
+                  || h.EndsWith(".bytevcloud.com",StringComparison.Ordinal)
+                  || h.EndsWith(".zjcdn.com",StringComparison.Ordinal)
+                  || h.EndsWith(".toutiaovod.com",StringComparison.Ordinal)
+                  || h.EndsWith(".amemv.com",StringComparison.Ordinal)
+                  || h.EndsWith(".ixigua.com",StringComparison.Ordinal);
             return allowed?raw:"";
         }
         static string Clip(string text,int limit)
@@ -116,22 +147,24 @@ namespace ABPlayer
         }
         internal static bool NeedsMetadataEnrichment(CatalogMedia media) =>
             media!=null && string.Equals(media.Source,"douyin",StringComparison.OrdinalIgnoreCase) &&
-            VideoId(media.Uri).Length>0 && (IsPlaceholderTitle(media.Title) || IsPlaceholderAuthor(media.Author));
+            VideoId(media.Uri).Length>0 && (IsPlaceholderTitle(media.Title) || IsPlaceholderAuthor(media.Author) || string.IsNullOrEmpty(media.Avatar) || string.IsNullOrEmpty(media.Cover) || IsBlurCover(media.Cover));
         internal static void ClearMetaCacheForTests()
         {
             metaCache.Clear();metaCacheOrder.Clear();failedMetaUntil.Clear();playCache.Clear();
         }
-        internal static void CacheMetadata(string id,string title,string author,string cover,float duration=0f)
+        internal static void CacheMetadata(string id,string title,string author,string cover,float duration=0f,string avatar="")
         {
             id=VideoId(id);
             if(id.Length==0)return;
             string t=CleanTitle(title);
             string a=CleanAuthor(author);
             string c=SafeUrl(cover,true);
+            string av=SafeUrl(avatar,true);
             if(metaCache.TryGetValue(id,out var prev)){
                 if(t.Length==0)t=prev.Title;
                 if(a.Length==0)a=prev.Author;
                 if(c.Length==0)c=prev.Cover;
+                if(av.Length==0)av=prev.Avatar;
                 if(duration<=0f)duration=prev.Duration;
             }else{
                 metaCacheOrder.Enqueue(id);
@@ -140,7 +173,7 @@ namespace ABPlayer
                     metaCache.Remove(oldest);
                 }
             }
-            var merged=new DouyinMeta(id,t,a,c,duration);
+            var merged=new DouyinMeta(id,t,a,c,duration,av);
             if(merged.HasUsefulData)metaCache[id]=merged;
         }
         internal static bool TryGetCachedMetadata(string id,out DouyinMeta meta)
@@ -151,6 +184,8 @@ namespace ABPlayer
             return false;
         }
         internal static bool MergeMetadata(CatalogMedia target,string title,string author,string cover,float duration=0f,bool authoritative=false)
+            => MergeMetadata(target,title,author,cover,duration,authoritative,"");
+        internal static bool MergeMetadata(CatalogMedia target,string title,string author,string cover,float duration,bool authoritative,string avatar)
         {
             if(target==null)return false;
             bool changed=false;
@@ -167,48 +202,68 @@ namespace ABPlayer
                 target.Author=FallbackAuthor;changed=true;
             }
             string safeCover=SafeUrl(cover,true);
-            if(safeCover.Length>0 && (string.IsNullOrEmpty(target.Cover) || (authoritative && !string.Equals(target.Cover,safeCover,StringComparison.Ordinal)))){
+            if(safeCover.Length>0 && (string.IsNullOrEmpty(target.Cover) || (IsBlurCover(target.Cover) && !IsBlurCover(safeCover)) || (authoritative && !IsBlurCover(safeCover) && !string.Equals(target.Cover,safeCover,StringComparison.Ordinal)))){
                 target.Cover=safeCover;changed=true;
+            }
+            string safeAvatar=SafeUrl(avatar,true);
+            if(safeAvatar.Length>0 && (string.IsNullOrEmpty(target.Avatar) || (authoritative && !string.Equals(target.Avatar,safeAvatar,StringComparison.Ordinal)))){
+                target.Avatar=safeAvatar;changed=true;
             }
             if(duration>0f && (target.Duration<=0f || (authoritative && Math.Abs(target.Duration-duration)>0.5f))){
                 target.Duration=duration;changed=true;
             }
             if(string.Equals(target.Source,"douyin",StringComparison.OrdinalIgnoreCase)){
-                CacheMetadata(target.Uri,target.Title,target.Author,target.Cover,target.Duration);
+                CacheMetadata(target.Uri,target.Title,target.Author,target.Cover,target.Duration,target.Avatar);
             }
             return changed;
         }
         internal static bool MergeMedia(CatalogMedia target,CatalogMedia incoming,bool authoritative=false)
         {
             if(target==null||incoming==null||ReferenceEquals(target,incoming))return false;
-            return MergeMetadata(target,incoming.Title,incoming.Author,incoming.Cover,incoming.Duration,authoritative);
+            return MergeMetadata(target,incoming.Title,incoming.Author,incoming.Cover,incoming.Duration,authoritative,incoming.Avatar);
         }
-        static CatalogMedia Card(string id,string title,string author,string cover,float duration=0)
+        static string ExtractAuthorAvatar(JObject authorObj)
+        {
+            if(authorObj==null)return "";
+            foreach(string field in new[]{"avatar_thumb","avatar_medium","avatar_larger"}){
+                var urls=(authorObj[field] as JObject)?["url_list"] as JArray;
+                if(urls==null)continue;
+                foreach(var u in urls.Values<string>()){
+                    string safe=SafeUrl(u,true);
+                    if(safe.Length>0)return safe;
+                }
+            }
+            return "";
+        }
+        static CatalogMedia Card(string id,string title,string author,string cover,float duration=0,string avatar="")
         {
             string t=CleanTitle(title);
             string a=CleanAuthor(author);
             string c=SafeUrl(cover,true);
+            string av=SafeUrl(avatar,true);
             if(TryGetCachedMetadata(id,out var cached)){
                 if(t.Length==0)t=cached.Title;
                 if(a.Length==0)a=cached.Author;
                 if(c.Length==0)c=cached.Cover;
+                if(av.Length==0)av=cached.Avatar;
                 if(duration<=0f)duration=cached.Duration;
             }
-            CacheMetadata(id,t,a,c,duration);
+            CacheMetadata(id,t,a,c,duration,av);
             return new CatalogMedia{Source="douyin",Uri="https://www.douyin.com/video/"+id,
                 Title=t.Length>0?t:FallbackTitle,
                 Author=a.Length>0?a:FallbackAuthor,Cover=c,
-                Avatar="",Duration=duration,Projection="flat",Layout="mono"};
+                Avatar=av,Duration=duration,Projection="flat",Layout="mono"};
         }
-        static CatalogMedia LiveCard(string rid,string title,string author,string cover)
+        static CatalogMedia LiveCard(string rid,string title,string author,string cover,string avatar="")
         {
             string t=CleanTitle(title);
             string a=CleanAuthor(author);
             string c=SafeUrl(cover,true);
+            string av=SafeUrl(avatar,true);
             return new CatalogMedia{Source="douyin",Uri="https://live.douyin.com/"+rid,
                 Title=t.Length>0?t:"抖音直播 "+rid,
                 Author=a.Length>0?a:"抖音主播",Cover=c,
-                Avatar="",Duration=0f,Projection="flat",Layout="mono"};
+                Avatar=av,Duration=0f,Projection="flat",Layout="mono"};
         }
         internal static CatalogPage Cards(string json)
         {
@@ -221,13 +276,14 @@ namespace ABPlayer
                     string title=(string)row["title"];
                     string author=(string)row["author"];
                     string cover=(string)row["cover"];
+                    string avatar=(string)row["avatar"];
                     if(liveRid.Length>0){
                         string key="live:"+liveRid;
                         if(byId.TryGetValue(key,out var existingLive)){
-                            MergeMetadata(existingLive,title,author,cover);
+                            MergeMetadata(existingLive,title,author,cover,0f,false,avatar);
                             continue;
                         }
-                        var liveCard=LiveCard(liveRid,title,author,cover);
+                        var liveCard=LiveCard(liveRid,title,author,cover,avatar);
                         byId[key]=liveCard;
                         page.Items.Add(liveCard);
                         continue;
@@ -235,10 +291,10 @@ namespace ABPlayer
                     string id=VideoId(rawId);
                     if(id=="")continue;
                     if(byId.TryGetValue(id,out var existing)){
-                        MergeMetadata(existing,title,author,cover);
+                        MergeMetadata(existing,title,author,cover,0f,false,avatar);
                         continue;
                     }
-                    var card=Card(id,title,author,cover);
+                    var card=Card(id,title,author,cover,0f,avatar);
                     byId[id]=card;
                     page.Items.Add(card);
                 }
@@ -271,13 +327,16 @@ namespace ABPlayer
             var item=FindShareItem(html,id);
             if(item==null)return false;
             string desc=CleanTitle((string)item["desc"]);
-            string author=CleanAuthor((string)(item["author"] as JObject)?["nickname"]);
+            var authorObj=item["author"] as JObject;
+            string author=CleanAuthor((string)authorObj?["nickname"]);
+            string avatar=ExtractAuthorAvatar(authorObj);
             var video=item["video"] as JObject;
             var covers=(video?["cover"] as JObject)?["url_list"] as JArray;
-            string cover=SafeUrl((string)covers?.First,true);
+            string cover=PickBestImage(covers);
+            if(cover.Length==0) cover=PickBestImage((video?["origin_cover"] as JObject)?["url_list"] as JArray);
             float duration=((float?)video?["duration"]??0f)/1000f;
-            meta=new DouyinMeta(id,desc,author,cover,duration);
-            if(meta.HasUsefulData)CacheMetadata(id,desc,author,cover,duration);
+            meta=new DouyinMeta(id,desc,author,cover,duration,avatar);
+            if(meta.HasUsefulData)CacheMetadata(id,desc,author,cover,duration,avatar);
             return meta.HasUsefulData;
         }
         internal static PlaybackSourceDescriptor ParseShare(string html,string id,out CatalogMedia card)
@@ -287,21 +346,27 @@ namespace ABPlayer
             var item=FindShareItem(html,id);
             if(item==null)return error;
             try{
-                string author=(string)(item["author"] as JObject)?["nickname"];
+                var authorObj=item["author"] as JObject;
+                string author=(string)authorObj?["nickname"];
+                string avatar=ExtractAuthorAvatar(authorObj);
                 var video=item["video"] as JObject;
                 var covers=(video?["cover"] as JObject)?["url_list"] as JArray;
+                string cover=PickBestImage(covers);
+                if(cover.Length==0) cover=PickBestImage((video?["origin_cover"] as JObject)?["url_list"] as JArray);
                 float duration=((float?)video?["duration"]??0f)/1000f;
-                CacheMetadata(id,(string)item["desc"],author,(string)covers?.First,duration);
-                if(item["images"] is JArray images && images.Count>0)return error;
+                CacheMetadata(id,(string)item["desc"],author,cover,duration,avatar);
+                if(item["images"] is JArray images && images.Count>0)
+                    return new PlaybackSourceDescriptor{Source="douyin",Error="该作品为抖音图文内容，暂不支持视频播放"};
                 if(video==null || video["play_addr"] is not JObject addr || addr["url_list"] is not JArray urls)return error;
                 var src=urls.Values<string>().Select(s=>SafeUrl(s,false)).FirstOrDefault(s=>s.Length>0);
                 if(string.IsNullOrEmpty(src))return error;
-                card=Card(id,(string)item["desc"],author,(string)covers?.First,duration);
+                card=Card(id,(string)item["desc"],author,cover,duration,avatar);
                 var result=PlaybackSourceDescriptor.FromSingleUrl(card.CanonicalKey,"douyin",src,
                     new Dictionary<string,string>{{"User-Agent",Agent}},seekable:true,bypassCache:true,mimeType:"video/mp4");
                 result.AllowPcRtx3D=false;
                 result.DurationSeconds=card.Duration;
                 result.Title=card.Title;result.Author=card.Author;result.CoverUrl=card.Cover;
+                result.AuthorAvatarUrl=card.Avatar;
                 result.ViewType="flat";result.StereoMode="mono";
                 return result;
             }catch(Exception){card=null;}
@@ -315,7 +380,7 @@ namespace ABPlayer
                 yield break;
             }
             using var request=UnityWebRequest.Get("https://www.iesdouyin.com/share/video/"+id+"/");
-            request.timeout=10;request.redirectLimit=0;
+            request.timeout=10;request.redirectLimit=4;
             request.SetRequestHeader("User-Agent",Agent);
             yield return request.SendWebRequest();
             if(request.result!=UnityWebRequest.Result.Success || request.downloadedBytes>3000000){
@@ -365,15 +430,18 @@ namespace ABPlayer
                 if(streamUrl.Length==0)return error;
                 var titleMatch=Regex.Match(clean,@"""title""\s*:\s*""([^""]{1,120})""");
                 var nickMatch=Regex.Match(clean,@"""nickname""\s*:\s*""([^""]{1,50})""");
+                var avMatch=Regex.Match(clean,@"""avatar_thumb""\s*:\s*\{[^{}]{0,400}?""url_list""\s*:\s*\[\s*""(https://[^""]+)""");
                 string title=titleMatch.Success?titleMatch.Groups[1].Value:"";
                 string author=nickMatch.Success?nickMatch.Groups[1].Value:"";
-                card=LiveCard(rid,title,author,"");
+                string avatar=avMatch.Success?SafeUrl(avMatch.Groups[1].Value,true):"";
+                card=LiveCard(rid,title,author,"",avatar);
                 var headers=new Dictionary<string,string>{{"User-Agent",DesktopAgent},{"Referer","https://live.douyin.com/"}};
                 var result=PlaybackSourceDescriptor.FromSingleUrl(card.CanonicalKey,"douyin",streamUrl,
                     headers,seekable:false,bypassCache:true,mimeType:isHls?"application/x-mpegURL":"video/x-flv");
                 result.AllowPcRtx3D=false;
                 result.DurationSeconds=0d;
                 result.Title=card.Title;result.Author=card.Author;result.CoverUrl=card.Cover;
+                result.AuthorAvatarUrl=card.Avatar;
                 result.ViewType="flat";result.StereoMode="mono";
                 return result;
             }catch(Exception){card=null;}
@@ -431,6 +499,7 @@ namespace ABPlayer
                         if(!IsPlaceholderTitle(media.Title))result.Title=media.Title;
                         if(!IsPlaceholderAuthor(media.Author))result.Author=media.Author;
                         if(!string.IsNullOrEmpty(media.Cover))result.CoverUrl=media.Cover;
+                        if(!string.IsNullOrEmpty(media.Avatar))result.AuthorAvatarUrl=media.Avatar;
                     }
                 }
                 done(result);
@@ -446,7 +515,7 @@ namespace ABPlayer
                 string id=VideoId(item.Uri);
                 if(id.Length==0)continue;
                 if(TryGetCachedMetadata(id,out var cached)){
-                    if(MergeMetadata(item,cached.Title,cached.Author,cached.Cover,cached.Duration)){
+                    if(MergeMetadata(item,cached.Title,cached.Author,cached.Cover,cached.Duration,false,cached.Avatar)){
                         onUpdated?.Invoke(id);
                     }
                     if(!NeedsMetadataEnrichment(item))continue;
@@ -475,7 +544,7 @@ namespace ABPlayer
             bool ok=false;
             try{
                 using var request=UnityWebRequest.Get("https://www.iesdouyin.com/share/video/"+id+"/");
-                request.timeout=8;request.redirectLimit=0;
+                request.timeout=8;request.redirectLimit=4;
                 request.SetRequestHeader("User-Agent",Agent);
                 yield return request.SendWebRequest();
                 if(request.result==UnityWebRequest.Result.Success && request.downloadedBytes<=3000000){
@@ -620,7 +689,8 @@ namespace ABPlayer
                         ["id"]=id,
                         ["title"]=IsPlaceholderTitle(m.Title)?"":m.Title,
                         ["author"]=IsPlaceholderAuthor(m.Author)?"":m.Author,
-                        ["cover"]=m.Cover??""
+                        ["cover"]=m.Cover??"",
+                        ["avatar"]=m.Avatar??""
                     });
                 }
                 if(arr.Count>0) File.WriteAllText(path,arr.ToString(Formatting.None));

@@ -8,8 +8,8 @@ namespace ABPlayer
     public sealed partial class CatalogHomeView
     {
         static readonly (string key,string title,float width)[] DouyinTabs={
-            ("recommend","推荐",84),("following","关注",84),("live","直播",84),
-            ("collection","抖音收藏",124),("favorites","头显收藏",124),("lookup","搜索",84)
+            ("recommend","推荐",96),("following","关注",96),("live","直播",96),
+            ("collection","收藏",96)
         };
         bool returningFromDouyinLogin;
         bool douyinPrewarmScheduled;
@@ -33,13 +33,11 @@ namespace ABPlayer
             foreach(var tab in DouyinTabs){
                 string key=tab.key;
                 At(header,tab.title,()=>SelectTab(key),x,y,tab.width,56,State.Tab==key);
-                x+=tab.width+10;
+                x+=tab.width+12;
             }
-            At(header,"刷新",Reload,x,y,82,56);
-            At(header,"加载更多",MoreDouyin,x+92,y,122,56);
-            At(header,"打开栏目",()=>OpenDouyinPanel(State.Tab=="following"?1:State.Tab=="collection"?2:State.Tab=="live"?4:0),x+224,y,122,56);
-            At(header,"抖音登录",OpenDouyinLogin,x+356,y,122,56);
-            float left=x+490;
+            At(header,"刷新",Reload,x,y,88,56);
+            At(header,"登录 / 网页",()=>OpenDouyinPanel(State.Tab=="following"?1:State.Tab=="collection"?2:State.Tab=="live"?4:3),x+100,y,148,56);
+            float left=x+264;
             search=CatalogWidgets.Input(header,State.Tab=="lookup"?State.Search:"",
                 "搜作品或粘贴抖音分享链接",Style,query=>{
                     if(string.IsNullOrWhiteSpace(query))return;
@@ -93,7 +91,7 @@ namespace ABPlayer
                 for(int i=0;i<items.Count;i++){
                     var item=items[i];
                     if(item!=null && DouyinClient.VideoId(item.Uri)==id){
-                        DouyinClient.MergeMetadata(item,cached.Title,cached.Author,cached.Cover,cached.Duration);
+                        DouyinClient.MergeMetadata(item,cached.Title,cached.Author,cached.Cover,cached.Duration,false,cached.Avatar);
                         if(latest==null) latest=item;
                     }
                 }
@@ -101,11 +99,12 @@ namespace ABPlayer
             if(visible && !InTasks && Source=="douyin"){
                 foreach(var card in VisibleCards){
                     if(card && card.Media!=null && DouyinClient.VideoId(card.Media.Uri)==id){
-                        DouyinClient.MergeMetadata(card.Media,cached.Title,cached.Author,cached.Cover,cached.Duration);
+                        DouyinClient.MergeMetadata(card.Media,cached.Title,cached.Author,cached.Cover,cached.Duration,false,cached.Avatar);
                         card.RefreshMetadata();
                         if(latest==null) latest=card.Media;
                     }
                 }
+                if(State!=null && State.Items.Count>0) DouyinClient.SaveDiskCache(State.Tab, State.Items);
             }
             PlayerApp.GetVideoPlayerManager()?.SyncDouyinMetadata(id, cached, latest);
         }
@@ -156,7 +155,7 @@ namespace ABPlayer
             if(data.Length>1 && data[0]>='0' && data[0]<='2'){
                 var page=DouyinClient.Cards(data.Substring(1));
                 if(page.Items.Count>0){
-                    string tab=DouyinTabs[data[0]-'0'].key;
+                    string tab=data[0]=='1'?"following":data[0]=='2'?"collection":"recommend";
                     DouyinClient.SaveDiskCache(tab, page.Items);
                     var result=new CatalogBrowseState{Tab=tab,Loaded=true,Next="more"};
                     result.Items.AddRange(page.Items);

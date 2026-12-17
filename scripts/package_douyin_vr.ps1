@@ -9,7 +9,7 @@ $tools="$Base\AndroidTools\SDK\build-tools\36.0.0"
 $java="$Base\AndroidTools\OpenJDK\bin\java.exe"
 $signer="$tools\lib\apksigner.jar"
 $keys="$env:LOCALAPPDATA\XuqiangZhang\DouyinPanelSigning"
-$apk="ABPlayer-Duo-VR12-Quest.apk"
+$apk="ABPlayer-Duo-VR15-Quest.apk"
 function Invoke-DuoTool([string]$Tool) {
     & $Tool @args
     if($LASTEXITCODE){throw "Failed $Tool ($LASTEXITCODE)"}
@@ -26,8 +26,8 @@ try{
     $result=Invoke-DuoTool $java -jar $signer verify --verbose --print-certs $apk
     if(!($result -match 'certificate SHA-256 digest: 60245c3c537977745d6d19e65687c93d4419a9eaeee3bd150797b709b72c56a8')){throw 'Unexpected local signer'}
     Invoke-DuoTool "$tools\zipalign.exe" -c '-P' 16 4 $apk
-    Invoke-DuoTool python -B "$Base\DuoSource\quest-apk\Tools\verify_xr_apk.py" $apk --version-code 12 --version-name 1.2.2-duo.12
-    $destination=Join-Path (Split-Path $root) 'ABPlayer-Duo-VR12'
+    Invoke-DuoTool python -B "$Base\DuoSource\quest-apk\Tools\verify_xr_apk.py" $apk --version-code 15 --version-name 1.2.3-duo.15
+    $destination=Join-Path (Split-Path $root) 'ABPlayer-Duo-VR15'
     $null=New-Item -ItemType Directory -Path $destination -Force
     Copy-Item -LiteralPath $apk -Destination $destination
     $hash=(Get-FileHash "$destination\$apk").Hash

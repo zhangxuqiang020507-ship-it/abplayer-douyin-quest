@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # Offline regression checks against Unity's managed assembly and its bundled Json.NET.
 param([Parameter(Mandatory)][string]$Assembly)
 $ErrorActionPreference = 'Stop'
@@ -26,7 +26,7 @@ $sparsePage = $type.GetMethod('Cards',$flags).Invoke($null,@('[{"id":"'+$idB+'"}
 if ($sparsePage.Items.Count -ne 1 -or $sparsePage.Items[0].Title -ne '无标题' -or $sparsePage.Items[0].Author -ne '未知作者') {
     throw 'Expected clear fallback title/author for missing fields'
 }
-$mergeMethod = $type.GetMethod('MergeMetadata', $flags)
+$mergeMethod = $type.GetMethods($flags) | Where-Object { $_.Name -eq 'MergeMetadata' -and $_.GetParameters().Count -eq 6 } | Select-Object -First 1
 $changed = $mergeMethod.Invoke($null, @($sparsePage.Items[0], '真实标题B', '作者B', 'https://p3.douyinpic.com/b.jpg', [single]12.5, $false))
 if (!$changed -or $sparsePage.Items[0].Title -ne '真实标题B' -or $sparsePage.Items[0].Author -ne '作者B') {
     throw 'Expected enrichment to fill placeholder metadata'
@@ -39,7 +39,7 @@ $reloadedB = $type.GetMethod('Cards',$flags).Invoke($null,@('[{"id":"'+$idB+'"}]
 if ($reloadedB.Items[0].Title -ne '真实标题B' -or $reloadedB.Items[0].Author -ne '作者B') {
     throw 'Cached metadata should hydrate subsequent cards by work ID without cross-talk'
 }
-$fixture = '<script>window._ROUTER_DATA = {"loaderData":{"video_layout":null,"video_(id)/page":{"videoInfoRes":{"status_code":0,"item_list":[{"aweme_id":"1234567890123456789","desc":"Test","author":{"nickname":"ShareNick"},"video":{"duration":15302,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=fixture"]}}}]}}}}</script>'
+$fixture = '<script>window._ROUTER_DATA = {"loaderData":{"video_layout":null,"video_(id)/page":{"videoInfoRes":{"status_code":0,"item_list":[{"aweme_id":"1234567890123456789","desc":"Test","author":{"nickname":"ShareNick","avatar_thumb":{"url_list":["https://p3.douyinpic.com/avatar.jpg"]}},"video":{"duration":15302,"play_addr":{"url_list":["https://aweme.snssdk.com/aweme/v1/playwm/?video_id=fixture"]}}}]}}}}</script>'
 $parse = $type.GetMethod('ParseShare',$flags)
 $call = [object[]]@($fixture,$id,$null)
 $track = $parse.Invoke($null,$call)
@@ -47,6 +47,7 @@ if (!$track.HasVideo -or $track.AllowPcRtx3D -or $track.MimeType -ne 'video/mp4'
     $track.PrimaryVideoUrl -cne 'https://aweme.snssdk.com/aweme/v1/playwm/?video_id=fixture' -or
     [math]::Abs($track.DurationSeconds - 15.302) -gt 0.001 -or
     $call[2].Author -ne 'ShareNick' -or $track.Author -ne 'ShareNick' -or
+    $call[2].Avatar -ne 'https://p3.douyinpic.com/avatar.jpg' -or $track.AuthorAvatarUrl -ne 'https://p3.douyinpic.com/avatar.jpg' -or
     $call[2].CanonicalKey -ne $page.Items[0].CanonicalKey) { throw 'Public share playback mismatch' }
 if ($reloadedB.Items[0].Title -ne '真实标题B' -or $reloadedB.Items[0].Author -ne '作者B') {
     throw 'Cross-item contamination detected between work A and work B'

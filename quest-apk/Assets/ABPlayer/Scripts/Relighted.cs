@@ -42,6 +42,7 @@ namespace ABPlayer
         public static event Action<bool> OnOutwardFeatherModeChanged;
         public static event Action<bool> OnFeatherLink3DChanged;
         public const string IMMERSIVE_RELIGHT_PREFS_KEY = "ABPlayer.ImmersiveRelightMode";
+        public const string IMMERSIVE_HALO_PREFS_KEY = "ABPlayer.ImmersiveHaloMode";
         public const string OUTWARD_FEATHER_PREFS_KEY = "ABPlayer.OutwardFeatherMode";
         public const string FEATHER_LINK_3D_PREFS_KEY = "ABPlayer.FeatherLink3D";
         public const float OutwardMeanCornerMetres = 0.022f;
@@ -51,6 +52,7 @@ namespace ABPlayer
         private bool _notInFeedOrJustSwitchedToAFeedButNoVideoPlaying = true;
         private float _externalIntensity = 0.4f;
         private bool _immersiveRelightMode;
+        private bool _immersiveHaloMode;
         private bool _outwardFeatherMode;
         private bool _featherLink3D;
         private float _currentResolutionPaywallVideoAlpha = 1f;
@@ -102,8 +104,10 @@ namespace ABPlayer
             _instance = this;
             _externalIntensity = PlayerPrefs.GetFloat(BrightnessController.BRIGHTNESS_PREFS_KEY, BrightnessController.DEFAULT_BRIGHTNESS);
             _immersiveRelightMode = PlayerPrefs.GetInt(IMMERSIVE_RELIGHT_PREFS_KEY, 0) != 0;
+            _immersiveHaloMode = PlayerPrefs.GetInt(IMMERSIVE_HALO_PREFS_KEY, 0) != 0;
             _outwardFeatherMode = PlayerPrefs.GetInt(OUTWARD_FEATHER_PREFS_KEY, 0) != 0;
             _featherLink3D = PlayerPrefs.GetInt(FEATHER_LINK_3D_PREFS_KEY, 0) != 0;
+            if (syncShaderVariable != null) syncShaderVariable._Immersive = _immersiveHaloMode ? 1f : 0f;
 #if UNITY_EDITOR
             bool clonedEditorMaterial = false;
             if (nearSampleBarTexture && nearSampleBarTexture.material)
@@ -311,6 +315,32 @@ namespace ABPlayer
                 }
             }
             if (changed) OnImmersiveRelightModeChanged?.Invoke(enabled);
+        }
+
+        public static bool GetImmersiveHaloMode()
+        {
+            var inst = Instance;
+            if (inst == null) return false;
+            return inst._immersiveHaloMode || (inst.syncShaderVariable != null && inst.syncShaderVariable._Immersive > 0.5f);
+        }
+
+        public static void SetImmersiveHaloMode(bool enabled, bool persist = false)
+        {
+            var inst = Instance;
+            if (inst == null) return;
+            inst._immersiveHaloMode = enabled;
+            if (inst.syncShaderVariable != null)
+                inst.syncShaderVariable._Immersive = enabled ? 1f : 0f;
+            if (persist)
+            {
+                var net = ABPlayer.PlayerApp.GetNetworkManager();
+                if (net == null || !net.Connections.IsPreview)
+                {
+                    PlayerPrefs.SetInt(IMMERSIVE_HALO_PREFS_KEY, enabled ? 1 : 0);
+                    PlayerPrefs.Save();
+                }
+            }
+            SyncOutwardFeatherPresentation();
         }
 
         public static bool GetOutwardFeatherMode()

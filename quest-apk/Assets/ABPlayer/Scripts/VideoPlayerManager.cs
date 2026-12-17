@@ -1203,7 +1203,7 @@ namespace ABPlayer
                 if (isDouyin && feed.catalogMedia != null)
                 {
                     DouyinClient.MergeMetadata(feed.catalogMedia, desc.Title, desc.Author, desc.CoverUrl,
-                        (float)desc.DurationSeconds, authoritative: true);
+                        (float)desc.DurationSeconds, authoritative: true, desc.AuthorAvatarUrl);
                     string dyId = DouyinClient.VideoId(feed.catalogMedia.Uri);
                     if (dyId.Length > 0) CatalogHomeView.Instance?.OnDouyinMetadataUpdated(dyId);
                 }
@@ -1213,7 +1213,15 @@ namespace ABPlayer
                 if (desc.AuthorMid > 0 && feed.catalogMedia.AuthorMid <= 0)
                     feed.catalogMedia.AuthorMid = desc.AuthorMid;
                 if (!string.IsNullOrEmpty(desc.AuthorAvatarUrl) && string.IsNullOrEmpty(feed.catalogMedia.Avatar))
+                {
                     feed.catalogMedia.Avatar = desc.AuthorAvatarUrl;
+                    metadataChanged = true;
+                }
+            }
+            if (!string.IsNullOrEmpty(desc.AuthorAvatarUrl) && string.IsNullOrEmpty(feed.avatar_url))
+            {
+                feed.avatar_url = desc.AuthorAvatarUrl;
+                metadataChanged = true;
             }
             if (metadataChanged && ReferenceEquals(feed, CurrentPlayingFeed))
             {

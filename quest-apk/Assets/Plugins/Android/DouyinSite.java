@@ -28,13 +28,15 @@ final class DouyinSite {
         "   const card=a.closest('li,article,[class*=\"card\"],[class*=\"Card\"],[class*=\"room\"],[class*=\"Room\"]')||a;\n" +
         "   const imgs=Array.from(card.querySelectorAll('img')||[]);\n" +
         "   const pic=imgs.find(i=>i&&(i.naturalWidth>=150||(typeof i.getBoundingClientRect==='function'&&i.getBoundingClientRect().width>=110)))||imgs[0];\n" +
+        "   const av=imgs.find(i=>i&&i!==pic&&/^https:\\/\\//.test(i.currentSrc||i.src||''));\n" +
         "   const texts=Array.from(card.querySelectorAll('h1,h2,h3,h4,p,span,div')).map(n=>clean(n.innerText)).filter(t=>t&&t.length<=80&&!bad(t)&&!/^\\d+(?:\\.\\d+)?万?(?:人|观看|在线)?$/.test(t));\n" +
         "   const uniq=[...new Set(texts)];\n" +
         "   const title=uniq[0]||clean(pic?.alt)||'';\n" +
         "   const author=(uniq[1]||'').replace(/^@+/,'').trim();\n" +
         "   const cover=pic?.currentSrc||pic?.src||'';\n" +
+        "   const avatar=av?.currentSrc||av?.src||'';\n" +
         "   const prior=rows.get(key)||{};\n" +
-        "   rows.set(key,{id:key,title:(!bad(title)?title:prior.title||'').slice(0,150),author:(!bad(author)?author:prior.author||'').slice(0,50),cover:(cover.startsWith('https://')?cover:prior.cover||'').slice(0,2048)});\n" +
+        "   rows.set(key,{id:key,title:(!bad(title)?title:prior.title||'').slice(0,150),author:(!bad(author)?author:prior.author||'').slice(0,50),cover:(cover.startsWith('https://')?cover:prior.cover||'').slice(0,2048),avatar:(avatar.startsWith('https://')?avatar:prior.avatar||'').slice(0,2048)});\n" +
         "  }\n" +
         "  if(rows.size)return [...rows.values()];\n" +
         "  return document.readyState==='complete'?'empty':'loading';\n" +
@@ -55,7 +57,8 @@ final class DouyinSite {
         " function add(id,el){\n" +
         "  if(!/^\\d{17,20}$/.test(id)||(!rows.has(id)&&rows.size>=24))return;\n" +
         "  const imgs=typeof el.querySelectorAll==='function'?Array.from(el.querySelectorAll('img')||[]):[];\n" +
-        "  const pic=imgs.find(i=>i&&(i.naturalWidth>=175||(typeof i.getBoundingClientRect==='function'&&i.getBoundingClientRect().width>=110)))||imgs.find(i=>i&&/^https:\\/\\/[^/]+\\.(?:douyinpic|byteimg|douyinstatic)\\.com\\//.test(i.currentSrc||i.src||''));\n" +
+        "  const notBlur=i=>{const s=i&&(i.currentSrc||i.src||'');return s&&!s.includes('gaosi:');};\n" +
+        "  const pic=imgs.find(i=>notBlur(i)&&(i.naturalWidth>=175||(typeof i.getBoundingClientRect==='function'&&i.getBoundingClientRect().width>=110)))||imgs.find(i=>notBlur(i)&&/^https:\\/\\/[^/]+\\.(?:douyinpic|byteimg|douyinstatic)\\.com\\//.test(i.currentSrc||i.src||''))||imgs.find(i=>i&&(i.naturalWidth>=175||(typeof i.getBoundingClientRect==='function'&&i.getBoundingClientRect().width>=110)));\n" +
         "  let title='';\n" +
         "  for(const n of pickNodes(el,'[data-e2e=video-desc],[data-e2e=feed-video-desc],[data-e2e=search-card-desc],[data-e2e=video-title],[data-e2e=detail-video-info] h1')){\n" +
         "   const t=clean(n?.innerText||n?.textContent);\n" +
@@ -69,7 +72,9 @@ final class DouyinSite {
         "  }\n" +
         "  const prior=rows.get(id)||{};\n" +
         "  const cover=pic?.currentSrc||pic?.src||'';\n" +
-        "  rows.set(id,{id,title:(title||prior.title||'').slice(0,150),author:(author||prior.author||'').slice(0,50),cover:(cover.startsWith('https://')?cover:prior.cover||'').slice(0,2048)});\n" +
+        "  const avNode=pickNodes(el,'[data-e2e=feed-video-avatar] img,[data-e2e=user-avatar] img,a[href*=\"/user/\"] img,img[alt*=\"头像\"]').find(i=>i&&/^https:\\/\\//.test(i.currentSrc||i.src||''));\n" +
+        "  const avatar=avNode?.currentSrc||avNode?.src||'';\n" +
+        "  rows.set(id,{id,title:(title||prior.title||'').slice(0,150),author:(author||prior.author||'').slice(0,50),cover:(cover.startsWith('https://')?cover:prior.cover||'').slice(0,2048),avatar:(avatar.startsWith('https://')?avatar:prior.avatar||'').slice(0,2048)});\n" +
         " }\n" +
         " const scope=document.querySelector?.('main,[role=main]')||document;\n" +
         " const cards=scope.querySelectorAll('[data-e2e=feed-active-video],[data-e2e=feed-video],[data-e2e-vid],[data-aweme-id],[data-video-id]');\n" +

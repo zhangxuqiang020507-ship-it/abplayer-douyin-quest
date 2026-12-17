@@ -196,8 +196,7 @@ namespace ABPlayer
             immersiveButton = RightCircularAutoButton(transport, "沉浸暗幕", immersiveOffSprite, ImmersiveTexture(), () =>
             {
                 Haptics.Click();
-                var sync = Relighted.GetSyncShaderVariable();
-                if (sync) sync._Immersive = sync._Immersive > 0.5f ? 0f : 1f;
+                Relighted.SetImmersiveHaloMode(!Relighted.GetImmersiveHaloMode(), persist: true);
                 Refresh();
             }, immersiveAt, out immersiveHover, out immersiveIcon, "immersive");
             immersiveSpriteImage = immersiveIcon as Image;

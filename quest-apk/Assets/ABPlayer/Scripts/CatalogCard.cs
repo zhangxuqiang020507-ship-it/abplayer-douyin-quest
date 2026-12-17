@@ -298,8 +298,10 @@ namespace ABPlayer
             var seconds=Mathf.FloorToInt(media.Duration);
             duration.text=TimeSpan.FromSeconds(Math.Max(0,seconds)).ToString(seconds>=3600 ? @"h\:mm\:ss" : @"m\:ss");
             duration.transform.parent.gameObject.SetActive(seconds>0);
-            if(!string.IsNullOrEmpty(media.Cover) && cover && cover.texture==null)
+            if(!string.IsNullOrEmpty(media.Cover) && cover)
                 home.Network.BindCover(cover,media.Cover,null);
+            if(!string.IsNullOrEmpty(media.Avatar) && avatar && avatar.gameObject.activeSelf)
+                home.Network.BindCover(avatar,media.Avatar,defaultAvatar);
         }
         void BindGroup()
         {

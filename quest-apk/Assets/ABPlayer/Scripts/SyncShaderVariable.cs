@@ -74,6 +74,7 @@ namespace ABPlayer
             _glowingMeshMaterial = Relighted.GetGlowingMeshMaterial();
             _spaitalVideoMaterial = Relighted.GetSpaitalVideoMaterial();
             _spatialVideoGlowingMaterial = Relighted.GetSptialVideoGlowingMaterial();
+            _Immersive = Relighted.GetImmersiveHaloMode() ? 1f : 0f;
             Sync();
         }
 

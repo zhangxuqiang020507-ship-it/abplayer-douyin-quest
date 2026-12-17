@@ -562,7 +562,7 @@ namespace ABPlayer
                     DouyinClient.VideoId(item.Uri) == id)
                 {
                     if (source != null) DouyinClient.MergeMedia(item, source);
-                    DouyinClient.MergeMetadata(item, meta.Title, meta.Author, meta.Cover, meta.Duration);
+                    DouyinClient.MergeMetadata(item, meta.Title, meta.Author, meta.Cover, meta.Duration, false, meta.Avatar);
                 }
             }
             var feed = CurrentPlayingFeed;
@@ -575,9 +575,14 @@ namespace ABPlayer
             if (feed.catalogMedia != null)
             {
                 if (source != null) DouyinClient.MergeMedia(feed.catalogMedia, source);
-                DouyinClient.MergeMetadata(feed.catalogMedia, meta.Title, meta.Author, meta.Cover, meta.Duration);
+                DouyinClient.MergeMetadata(feed.catalogMedia, meta.Title, meta.Author, meta.Cover, meta.Duration, false, meta.Avatar);
             }
             bool changed = false;
+            if (!string.IsNullOrEmpty(meta.Avatar) && string.IsNullOrEmpty(feed.avatar_url))
+            {
+                feed.avatar_url = meta.Avatar;
+                changed = true;
+            }
             string nextTitle = !DouyinClient.IsPlaceholderTitle(meta.Title) ? meta.Title
                 : (feed.catalogMedia != null && !DouyinClient.IsPlaceholderTitle(feed.catalogMedia.Title) ? feed.catalogMedia.Title : "");
             if (!string.IsNullOrEmpty(nextTitle) && (DouyinClient.IsPlaceholderTitle(feed.title) || !string.Equals(feed.title, nextTitle, StringComparison.Ordinal)))
@@ -1093,7 +1098,7 @@ namespace ABPlayer
             autoFallback2DUsed=false;
             ClearJumpStartHint();
             stereoFromConvertedTrack=stereo && feed?.catalogMedia?.Native!=true;
-            var sync=Relighted.GetSyncShaderVariable();if(sync)sync._Immersive=0;
+            var sync=Relighted.GetSyncShaderVariable();if(sync)sync._Immersive=Relighted.GetImmersiveHaloMode()?1f:0f;
             PlayerApp.GetUIController()?.ExitImmersiveUIMode();
         }
         public static bool Covered(double duration,double now,double buffered,double rate)

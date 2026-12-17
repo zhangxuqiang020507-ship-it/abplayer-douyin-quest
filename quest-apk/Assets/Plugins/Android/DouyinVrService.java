@@ -59,14 +59,14 @@ public final class DouyinVrService extends Service {
                 ui.removeCallbacks(expire);
                 client=m.replyTo;tab=m.arg1;attempts=idlePolls=payload=newInBatch=0;reason="loading";
                 startedAtMs=SystemClock.uptimeMillis();
-                batch=new LinkedHashMap<>();limit=tab==4?16:4;serial++;
+                batch=new LinkedHashMap<>();limit=tab==4?16:(append?6:4);serial++;
                 if(append){
                     for(String priorId:prior.split(",")){
                         if(validItemId(priorId)){
                             seen.add(priorId);
                             if(!known.containsKey(priorId)){
                                 JSONObject stub=new JSONObject();
-                                try{stub.put("id",priorId);stub.put("title","");stub.put("author","");stub.put("cover","");}
+                                try{stub.put("id",priorId);stub.put("title","");stub.put("author","");stub.put("cover","");stub.put("avatar","");}
                                 catch(org.json.JSONException ignored){}
                                 known.put(priorId,stub);
                             }
@@ -234,6 +234,7 @@ public final class DouyinVrService extends Service {
                     entry.put("title",row.optString("title",""));
                     entry.put("author",row.optString("author",""));
                     entry.put("cover",row.optString("cover",""));
+                    entry.put("avatar",row.optString("avatar",""));
                     int size=entry.toString().length()+1;
                     if(payload+size>93000){complete();return;}
                     seen.add(id);known.put(id,entry);batch.put(id,entry);payload+=size;newInBatch++;
@@ -241,7 +242,7 @@ public final class DouyinVrService extends Service {
             }catch(org.json.JSONException ex){reason="script";complete();return;}
             reason="stalled";
             idlePolls=(newInBatch==beforeNew && !enriched)?idlePolls+1:0;
-            if(newInBatch>=limit || idlePolls>=5 || (!append && batch.size()>0 && attempts>=14)){
+            if(newInBatch>=limit || idlePolls>=6 || (!append && batch.size()>0 && attempts>=8)){
                 complete();return;
             }
             if(append || batch.size()>0)advance(current);
@@ -253,7 +254,7 @@ public final class DouyinVrService extends Service {
     }
     private static boolean mergeFields(JSONObject target,JSONObject incoming){
         boolean changed=false;
-        for(String key:new String[]{"title","author","cover"}){
+        for(String key:new String[]{"title","author","cover","avatar"}){
             String next=incoming.optString(key,"").trim();
             String cur=target.optString(key,"").trim();
             if(!next.isEmpty() && cur.isEmpty()){

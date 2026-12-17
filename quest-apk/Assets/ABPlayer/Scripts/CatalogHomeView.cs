@@ -645,7 +645,7 @@ namespace ABPlayer
                     yield break;
                 }
                 state.Loaded=!failed; state.Message=page.Message;
-                if(!append && !(source=="douyin" && failed && state.Items.Count>0)) state.Items.Clear();
+                if(!append && !(source=="douyin" && state.Items.Count>0)) state.Items.Clear();
                 var byKey=new Dictionary<string,CatalogMedia>(StringComparer.Ordinal);
                 foreach(var existing in state.Items) byKey[existing.CanonicalKey]=existing;
                 int added=0;
@@ -721,7 +721,7 @@ namespace ABPlayer
                     }
                     // Prevent client-side filter pagination deadlock when fewer than one viewport of matches fit page 1.
                     if(!failed && !string.IsNullOrEmpty(state.Next) && state.Items.Count<ActiveColumns*(source=="douyin"?4:2)
-                        && (source!="douyin" || added>0) && autoChainCount<3 && !state.Loading)
+                        && (source!="douyin" || added>0) && autoChainCount<(source=="douyin"?5:3) && !state.Loading)
                     {
                         autoChainCount++;
                         Fetch(true);
