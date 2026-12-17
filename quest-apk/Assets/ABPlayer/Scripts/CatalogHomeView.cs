@@ -645,36 +645,86 @@ namespace ABPlayer
                     yield break;
                 }
                 state.Loaded=!failed; state.Message=page.Message;
-                if(!append && !(source=="douyin" && state.Items.Count>0)) state.Items.Clear();
-                var byKey=new Dictionary<string,CatalogMedia>(StringComparer.Ordinal);
-                foreach(var existing in state.Items) byKey[existing.CanonicalKey]=existing;
+                bool resetScrollToTop=false;
                 int added=0;
                 List<string> updatedKeys=null;
-                foreach(var item in page.Items)
+                if(!append && source=="douyin" && !failed && page.Items.Count>0)
                 {
-                    if(byKey.TryGetValue(item.CanonicalKey,out var existing))
+                    bool wasManualRefresh=pendingDouyinScrollTop;
+                    var previousItems=new List<CatalogMedia>(state.Items);
+                    if(state.Tab=="recommend" && previousItems.Count>0)
+                        DouyinClient.RememberExposedIds(previousItems);
+                    var prevByKey=new Dictionary<string,CatalogMedia>(StringComparer.Ordinal);
+                    foreach(var oldItem in previousItems)
+                        if(oldItem!=null && !string.IsNullOrEmpty(oldItem.CanonicalKey))
+                            prevByKey[oldItem.CanonicalKey]=oldItem;
+                    var rebuilt=new List<CatalogMedia>();
+                    var seenKeys=new HashSet<string>(StringComparer.Ordinal);
+                    foreach(var freshItem in page.Items)
                     {
-                        if(source=="douyin" && DouyinClient.MergeMedia(existing,item))
-                        {
-                            updatedKeys??=new List<string>();
-                            updatedKeys.Add(existing.CanonicalKey);
-                        }
-                        continue;
+                        if(freshItem==null || string.IsNullOrEmpty(freshItem.CanonicalKey) || !seenKeys.Add(freshItem.CanonicalKey))
+                            continue;
+                        if(prevByKey.TryGetValue(freshItem.CanonicalKey,out var existingOld))
+                            DouyinClient.MergeMedia(freshItem,existingOld);
+                        else
+                            added++;
+                        rebuilt.Add(freshItem);
                     }
-                    byKey[item.CanonicalKey]=item;
-                    state.Items.Add(item);
-                    added++;
+                    if(state.Tab=="recommend" && rebuilt.Count<16)
+                    {
+                        foreach(var oldItem in previousItems)
+                        {
+                            if(rebuilt.Count>=36) break;
+                            if(oldItem==null || string.IsNullOrEmpty(oldItem.CanonicalKey) || !seenKeys.Add(oldItem.CanonicalKey))
+                                continue;
+                            if(DouyinClient.IsWatched(oldItem.Uri)) continue;
+                            rebuilt.Add(oldItem);
+                        }
+                    }
+                    state.Items.Clear();
+                    state.Items.AddRange(rebuilt);
+                    if(state.Items.Count>0) DouyinClient.SaveDiskCache(state.Tab,state.Items);
+                    if(wasManualRefresh || state.Offset<=120f)
+                    {
+                        state.Offset=0f;
+                        resetScrollToTop=true;
+                    }
+                    pendingDouyinScrollTop=false;
+                    if(wasManualRefresh && visible && !InTasks && state==State)
+                        Feedback(added>0 ? $"已刷新 {added} 条新作品" : "已刷新最新列表");
                 }
-                if(updatedKeys!=null && visible && !InTasks && state==State)
+                else
                 {
-                    var changedSet=new HashSet<string>(updatedKeys,StringComparer.Ordinal);
-                    foreach(var card in VisibleCards)
-                        if(card && card.Media!=null && changedSet.Contains(card.Media.CanonicalKey))
-                            card.RefreshMetadata();
-                    if(source=="douyin")
-                        foreach(var key in updatedKeys)
-                            if(byKey.TryGetValue(key,out var merged))
-                                OnDouyinMetadataUpdated(DouyinClient.VideoId(merged.Uri));
+                    if(!append && !(source=="douyin" && state.Items.Count>0)) state.Items.Clear();
+                    if(source=="douyin" && !append) pendingDouyinScrollTop=false;
+                    var byKey=new Dictionary<string,CatalogMedia>(StringComparer.Ordinal);
+                    foreach(var existing in state.Items) byKey[existing.CanonicalKey]=existing;
+                    foreach(var item in page.Items)
+                    {
+                        if(byKey.TryGetValue(item.CanonicalKey,out var existing))
+                        {
+                            if(source=="douyin" && DouyinClient.MergeMedia(existing,item))
+                            {
+                                updatedKeys??=new List<string>();
+                                updatedKeys.Add(existing.CanonicalKey);
+                            }
+                            continue;
+                        }
+                        byKey[item.CanonicalKey]=item;
+                        state.Items.Add(item);
+                        added++;
+                    }
+                    if(updatedKeys!=null && visible && !InTasks && state==State)
+                    {
+                        var changedSet=new HashSet<string>(updatedKeys,StringComparer.Ordinal);
+                        foreach(var card in VisibleCards)
+                            if(card && card.Media!=null && changedSet.Contains(card.Media.CanonicalKey))
+                                card.RefreshMetadata();
+                        if(source=="douyin")
+                            foreach(var key in updatedKeys)
+                                if(byKey.TryGetValue(key,out var merged))
+                                    OnDouyinMetadataUpdated(DouyinClient.VideoId(merged.Uri));
+                    }
                 }
                 state.Next=(append && added==0 && page.Items.Count>0) ? "" : page.Next;
                 if(append && source=="douyin"){
@@ -705,7 +755,7 @@ namespace ABPlayer
                         Clear(header);
                         BuildToolbar();
                     }
-                    DrawGrid(InPcFolders && state.Offset > 0);
+                    DrawGrid(resetScrollToTop || (InPcFolders && state.Offset > 0));
                     if(source=="douyin") EnrichVisibleDouyinCards();
                     if(failed && (state.Items.Count>0 || page.Message!=CatalogTransport.Error(-1)))
                         Feedback(page.Message);

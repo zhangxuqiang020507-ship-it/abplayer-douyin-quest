@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 param([string]$Base='D:\Unity-ABPlayer',[switch]$ImportOnly,[switch]$StageOnly)
 $ErrorActionPreference='Stop'
 $root=Split-Path $PSScriptRoot
@@ -27,8 +27,8 @@ $env:ABPLAYER_VERIFY_SCRATCH="$Base\Runs\$([datetime]::Now.ToString('yyyyMMdd-HH
 $null=New-Item -ItemType Directory -Path $env:ABPLAYER_VERIFY_SCRATCH
 $env:ABPLAYER_ANDROID_PACKAGE_ID=$package
 $env:ABPLAYER_ANDROID_APP_LABEL='AB Player 双源版'
-$env:ABPLAYER_VERSION_NAME='1.2.3-duo.15'
-$env:ABPLAYER_VERSION_CODE='15'
+$env:ABPLAYER_VERSION_NAME='1.2.3-duo.19'
+$env:ABPLAYER_VERSION_CODE='19'
 $log="$env:ABPLAYER_VERIFY_SCRATCH\unity.log"
 Write-Host $log
 $opts=@('-batchmode','-nographics','-quit','-buildTarget','Android','-projectPath',$project,'-logFile',$log)

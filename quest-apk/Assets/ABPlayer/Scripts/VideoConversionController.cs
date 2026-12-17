@@ -1083,6 +1083,7 @@ namespace ABPlayer
             PlayerApp.GetViewModel()?.SwitchToFeedStreamView();
             PlayFeed(feed,activePlaylistIndex >= 0 ? activePlaylistIndex : 0);
             if(media.Source=="douyin"){
+                DouyinClient.MarkVideoWatched(media.Uri);
                 if(activePlaylistIndex>=activePlaylist.Count-4) FetchDouyinNext();
                 if(activePlaylistIndex>=0 && activePlaylistIndex+1<activePlaylist.Count){
                     DouyinClient.PrewarmVideoById(activePlaylist[activePlaylistIndex+1]?.Uri);

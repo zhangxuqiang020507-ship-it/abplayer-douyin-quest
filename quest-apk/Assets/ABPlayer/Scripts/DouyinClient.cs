@@ -38,6 +38,8 @@ namespace ABPlayer
         internal const string FallbackAuthor = "未知作者";
 
         const int MaxMetaCacheEntries = 512;
+        const int MaxWatchedHistory = 300;
+        const int MaxExposedHistory = 400;
         const int MaxEnrichConcurrency = 4;
         const float FailedMetaCooldownSeconds = 30f;
         const float VodPlayCacheTtlSeconds = 300f;
@@ -93,6 +95,11 @@ namespace ABPlayer
         static readonly Dictionary<string, CachedPlay> liveCache = new(StringComparer.Ordinal);
         static readonly Dictionary<string, LiveRoomMeta> liveRoomMeta = new(StringComparer.Ordinal);
         static readonly HashSet<string> prewarmedHostsOrUrls = new(StringComparer.Ordinal);
+        static readonly HashSet<string> watchedIds = new(StringComparer.Ordinal);
+        static readonly Queue<string> watchedOrder = new();
+        static readonly HashSet<string> exposedIds = new(StringComparer.Ordinal);
+        static readonly Queue<string> exposedOrder = new();
+        static bool seenHistoryLoaded;
         static readonly DouyinABogus signer = new(DesktopAgent);
 
         static string cachedLiveTtwid = "";
@@ -181,9 +188,14 @@ namespace ABPlayer
         {
             if (string.IsNullOrEmpty(path)) return false;
             string p = path.ToLowerInvariant();
-            return p.EndsWith(".webp", StringComparison.Ordinal)
-                || p.EndsWith(".avif", StringComparison.Ordinal)
+            return p.EndsWith(".avif", StringComparison.Ordinal)
                 || p.EndsWith(".heic", StringComparison.Ordinal);
+        }
+
+        static bool IsWebpImageUrl(string url)
+        {
+            if (string.IsNullOrEmpty(url) || !Uri.TryCreate(url, UriKind.Absolute, out var u)) return false;
+            return (u.AbsolutePath ?? "").EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
         }
 
         static bool IsBlurCover(string url) => !string.IsNullOrEmpty(url) && url.IndexOf("gaosi:", StringComparison.OrdinalIgnoreCase) >= 0;
@@ -191,15 +203,21 @@ namespace ABPlayer
         static string PickBestImage(JArray urls)
         {
             if (urls == null) return "";
+            string bestWebp = "";
             string fallback = "";
             foreach (var u in urls.Values<string>())
             {
                 string safe = SafeUrl(u, true);
                 if (safe.Length == 0) continue;
-                if (!IsBlurCover(safe)) return safe;
+                if (!IsBlurCover(safe))
+                {
+                    if (!IsWebpImageUrl(safe)) return safe;
+                    if (bestWebp.Length == 0) bestWebp = safe;
+                    continue;
+                }
                 if (fallback.Length == 0) fallback = safe;
             }
-            return fallback;
+            return bestWebp.Length > 0 ? bestWebp : fallback;
         }
 
         static string SafeUrl(string raw, bool image)
@@ -278,6 +296,9 @@ namespace ABPlayer
                 metaCache.Clear(); metaCacheOrder.Clear(); failedMetaUntil.Clear();
                 playCache.Clear(); liveCache.Clear(); liveRoomMeta.Clear();
                 prewarmedHostsOrUrls.Clear();
+                watchedIds.Clear(); watchedOrder.Clear();
+                exposedIds.Clear(); exposedOrder.Clear();
+                seenHistoryLoaded = true;
             }
         }
 
@@ -1826,9 +1847,9 @@ namespace ABPlayer
 
         IEnumerator BrowseRecommend(bool append, int ticket, CatalogPage page)
         {
-            if (!append) recommendRefreshIndex = 0;
             int idx = ++recommendRefreshIndex;
-            string extra = $"count=10&refresh_index={idx}&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type=0";
+            int pullType = (!append && idx > 1) ? 1 : 0;
+            string extra = $"count=10&refresh_index={idx}&video_type_select=1&aweme_pc_rec_raw_data=%7B%7D&globalwid=&pull_type={pullType}";
 
             HttpResult res = null;
             yield return SendSignedWebApi("GET", "/aweme/v1/web/tab/feed/", extra, "", ticket, r => res = r);
@@ -1836,6 +1857,7 @@ namespace ABPlayer
 
             if (!CheckApiResponse(res, page, "推荐")) yield break;
 
+            EnsureSeenLoaded();
             float now = Time.realtimeSinceStartup;
             var parseTask = Task.Run(() =>
             {
@@ -1863,7 +1885,28 @@ namespace ABPlayer
 
             var (parsed, parseErr) = parseTask.Result;
             if (!string.IsNullOrEmpty(parseErr)) { page.Message = parseErr; yield break; }
-            page.Items.AddRange(parsed);
+            var fresh = new List<CatalogMedia>();
+            var seenOnce = new List<CatalogMedia>();
+            foreach (var m in parsed)
+            {
+                if (IsWatched(m.Uri)) continue;
+                if (IsExposed(m.Uri)) seenOnce.Add(m);
+                else fresh.Add(m);
+            }
+            if (fresh.Count >= 4)
+            {
+                page.Items.AddRange(fresh);
+                if (fresh.Count < 8) page.Items.AddRange(seenOnce);
+            }
+            else if (fresh.Count + seenOnce.Count > 0)
+            {
+                page.Items.AddRange(fresh);
+                page.Items.AddRange(seenOnce);
+            }
+            else
+            {
+                page.Items.AddRange(parsed);
+            }
             page.Next = "more";
             if (page.Items.Count == 0)
                 page.Message = "暂未刷到可播视频，请点「刷新」重试";
@@ -1873,7 +1916,7 @@ namespace ABPlayer
         {
             if (!userSession.LoggedIn)
             {
-                page.Message = "请先点上方「登录 / 网页」登录抖音账号后查看关注";
+                page.Message = "请点上方「登录 / 网页」登录（若网页内已登录，点左上角「返回」即可自动同步）";
                 yield break;
             }
             if (!append) { followCursor = 0; followHasMore = true; }
@@ -1945,7 +1988,7 @@ namespace ABPlayer
         {
             if (!userSession.LoggedIn)
             {
-                page.Message = "请先点上方「登录 / 网页」登录抖音账号后查看收藏";
+                page.Message = "请点上方「登录 / 网页」登录（若网页内已登录，点左上角「返回」即可自动同步）";
                 yield break;
             }
             if (!append) { collectionCursor = 0; collectionHasMore = true; }
@@ -2266,11 +2309,155 @@ namespace ABPlayer
         // Disk Cache (Async-Friendly Snapshot)
         // ---------------------------------------------------------------------
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static string GetPersistentDataDirCore() => Application.persistentDataPath;
+
+        static string GetPersistentDataDirSafe()
+        {
+            try { return GetPersistentDataDirCore(); }
+            catch (Exception) { return ""; }
+        }
+
         static string CachePath(string tab)
         {
             if (tab != "recommend" && tab != "following" && tab != "collection" && tab != "live") return "";
-            try { return Path.Combine(Application.persistentDataPath, "douyin_cache_" + tab + ".json"); }
-            catch (Exception) { return ""; }
+            string dir = GetPersistentDataDirSafe();
+            return dir.Length > 0 ? Path.Combine(dir, "douyin_cache_" + tab + ".json") : "";
+        }
+
+        static string SeenHistoryPath()
+        {
+            string dir = GetPersistentDataDirSafe();
+            return dir.Length > 0 ? Path.Combine(dir, "douyin_seen_ids.json") : "";
+        }
+
+        static void EnqueueRing(HashSet<string> set, Queue<string> queue, string id, int cap)
+        {
+            if (string.IsNullOrEmpty(id) || set.Contains(id)) return;
+            set.Add(id);
+            queue.Enqueue(id);
+            while (queue.Count > cap)
+                set.Remove(queue.Dequeue());
+        }
+
+        static void EnsureSeenLoaded()
+        {
+            lock (cacheLock)
+            {
+                if (seenHistoryLoaded) return;
+                seenHistoryLoaded = true;
+            }
+            string path = SeenHistoryPath();
+            if (path.Length == 0 || !File.Exists(path)) return;
+            try
+            {
+                var root = JObject.Parse(File.ReadAllText(path));
+                lock (cacheLock)
+                {
+                    if (root["watched"] is JArray wArr)
+                    {
+                        foreach (var t in wArr.Values<string>())
+                        {
+                            string id = VideoId(t);
+                            if (id.Length > 0) EnqueueRing(watchedIds, watchedOrder, id, MaxWatchedHistory);
+                        }
+                    }
+                    if (root["exposed"] is JArray eArr)
+                    {
+                        foreach (var t in eArr.Values<string>())
+                        {
+                            string id = VideoId(t);
+                            if (id.Length > 0) EnqueueRing(exposedIds, exposedOrder, id, MaxExposedHistory);
+                        }
+                    }
+                }
+            }
+            catch (Exception) { }
+        }
+
+        static void SaveSeenHistory()
+        {
+            string path = SeenHistoryPath();
+            if (path.Length == 0) return;
+            try
+            {
+                string payload;
+                lock (cacheLock)
+                {
+                    var root = new JObject
+                    {
+                        ["watched"] = new JArray(watchedOrder),
+                        ["exposed"] = new JArray(exposedOrder)
+                    };
+                    payload = root.ToString(Formatting.None);
+                }
+                Task.Run(() =>
+                {
+                    try
+                    {
+                        string tmp = path + ".tmp";
+                        File.WriteAllText(tmp, payload);
+                        if (File.Exists(path)) File.Delete(path);
+                        File.Move(tmp, path);
+                    }
+                    catch (Exception) { }
+                });
+            }
+            catch (Exception) { }
+        }
+
+        internal static void MarkVideoWatched(string uriOrId)
+        {
+            string id = VideoId(uriOrId);
+            if (id.Length == 0) return;
+            EnsureSeenLoaded();
+            bool added = false;
+            lock (cacheLock)
+            {
+                if (!watchedIds.Contains(id))
+                {
+                    EnqueueRing(watchedIds, watchedOrder, id, MaxWatchedHistory);
+                    added = true;
+                }
+            }
+            if (added) SaveSeenHistory();
+        }
+
+        internal static void RememberExposedIds(IEnumerable<CatalogMedia> items)
+        {
+            if (items == null) return;
+            EnsureSeenLoaded();
+            bool added = false;
+            lock (cacheLock)
+            {
+                foreach (var m in items)
+                {
+                    if (m == null) continue;
+                    string id = VideoId(m.Uri);
+                    if (id.Length > 0 && !exposedIds.Contains(id))
+                    {
+                        EnqueueRing(exposedIds, exposedOrder, id, MaxExposedHistory);
+                        added = true;
+                    }
+                }
+            }
+            if (added) SaveSeenHistory();
+        }
+
+        internal static bool IsWatched(string uriOrId)
+        {
+            string id = VideoId(uriOrId);
+            if (id.Length == 0) return false;
+            EnsureSeenLoaded();
+            lock (cacheLock) return watchedIds.Contains(id);
+        }
+
+        internal static bool IsExposed(string uriOrId)
+        {
+            string id = VideoId(uriOrId);
+            if (id.Length == 0) return false;
+            EnsureSeenLoaded();
+            lock (cacheLock) return exposedIds.Contains(id);
         }
 
         internal static void SaveDiskCache(string tab, IReadOnlyList<CatalogMedia> items)
@@ -2280,12 +2467,12 @@ namespace ABPlayer
             try
             {
                 var arr = new JArray();
-                int count = Math.Min(items.Count, 24);
-                for (int i = 0; i < count; i++)
+                for (int i = 0; i < items.Count && arr.Count < 24; i++)
                 {
                     var m = items[i];
                     if (m == null) continue;
                     string liveRid = LiveRoomId(m.Uri);
+                    if (liveRid.Length > 0 && string.IsNullOrEmpty(m.Cover)) continue;
                     string id = liveRid.Length > 0 ? "live:" + liveRid : VideoId(m.Uri);
                     if (id.Length == 0) continue;
                     arr.Add(new JObject
@@ -2322,7 +2509,28 @@ namespace ABPlayer
             try
             {
                 var page = Cards(File.ReadAllText(path));
-                return page.Items.Count > 0 ? page.Items : null;
+                if (page.Items.Count == 0) return null;
+                if (tab == "live")
+                {
+                    var withCover = page.Items.Where(m => m != null && !string.IsNullOrEmpty(m.Cover)).ToList();
+                    return withCover.Count > 0 ? withCover : null;
+                }
+                if (tab == "recommend")
+                {
+                    EnsureSeenLoaded();
+                    var fresh = new List<CatalogMedia>();
+                    var older = new List<CatalogMedia>();
+                    foreach (var m in page.Items)
+                    {
+                        if (m == null) continue;
+                        if (IsWatched(m.Uri)) older.Add(m);
+                        else fresh.Add(m);
+                    }
+                    if (fresh.Count >= 4) return fresh;
+                    fresh.AddRange(older);
+                    return fresh.Count > 0 ? fresh : null;
+                }
+                return page.Items;
             }
             catch (Exception) { return null; }
         }

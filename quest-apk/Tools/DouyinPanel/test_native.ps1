@@ -64,6 +64,18 @@ $liveDesc = $parseLive.Invoke($null, $liveCall)
 if (!$liveDesc.HasVideo -or $liveDesc.Seekable -or $liveDesc.MimeType -ne 'application/x-mpegURL' -or $liveCall[2].Author -ne '主播A') {
     throw 'Live room HLS parsing failed'
 }
+$webpLiveRows = '[{"id":"live:123456789","title":"WebP封面直播间","author":"主播B","cover":"https://p3-webcast-sign.douyinpic.com/image-cut-tos-priv/abc~tplv-qz53dukwul-common-resize:400:400.webp?from=1"}]'
+$webpLivePage = $type.GetMethod('Cards',$flags).Invoke($null,@($webpLiveRows))
+if ($webpLivePage.Items.Count -ne 1 -or $webpLivePage.Items[0].Cover -notmatch '\.webp') {
+    throw 'WebP live room cover should be preserved'
+}
+$clearCache.Invoke($null, @())
+$markWatched = $type.GetMethod('MarkVideoWatched', $flags)
+$isWatched = $type.GetMethod('IsWatched', $flags)
+$markWatched.Invoke($null, @($id))
+if (!$isWatched.Invoke($null, @($id))) {
+    throw 'MarkVideoWatched offline tracking failed'
+}
 foreach ($bad in @(
     $fixture.Replace('status_code":0','status_code":1')
     $fixture.Replace('https://','http://')

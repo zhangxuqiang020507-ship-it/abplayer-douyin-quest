@@ -237,11 +237,37 @@ namespace ABPlayer
             target.GetComponent<RoundedCoverCropper>()?.Sync();
         }
 
-        UnityWebRequest CreateRequest(string url, bool includeBiliReferer, out bool isBiliImage)
+        static bool IsWebpUrl(string url)
         {
-            var options = DownloadedTextureParams.Default;
-            options.readable = false; options.mipmapChain = true;
-            var request = UnityWebRequestTexture.GetTexture(url, options);
+            if (string.IsNullOrEmpty(url) || !System.Uri.TryCreate(url, System.UriKind.Absolute, out var uri))
+                return false;
+            return (uri.AbsolutePath ?? "").EndsWith(".webp", System.StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool HasWebpMagic(byte[] data)
+        {
+            return data != null && data.Length >= 12 &&
+                   data[0] == (byte)'R' && data[1] == (byte)'I' && data[2] == (byte)'F' && data[3] == (byte)'F' &&
+                   data[8] == (byte)'W' && data[9] == (byte)'E' && data[10] == (byte)'B' && data[11] == (byte)'P';
+        }
+
+        UnityWebRequest CreateRequest(string url, bool includeBiliReferer, out bool isBiliImage, out bool rawBytesMode)
+        {
+            rawBytesMode = false;
+#if UNITY_ANDROID && !UNITY_EDITOR
+            rawBytesMode = IsWebpUrl(url);
+#endif
+            UnityWebRequest request;
+            if (rawBytesMode)
+            {
+                request = UnityWebRequest.Get(url);
+            }
+            else
+            {
+                var options = DownloadedTextureParams.Default;
+                options.readable = false; options.mipmapChain = true;
+                request = UnityWebRequestTexture.GetTexture(url, options);
+            }
             try
             {
                 string token = network.Connections.TokenForRequest(network.avmOrigin, url);
@@ -288,9 +314,10 @@ namespace ABPlayer
                 {
                     UnityWebRequest request;
                     bool isBiliImage;
+                    bool rawBytesMode;
                     try
                     {
-                        request = CreateRequest(requestUrl, includeBiliReferer: includeReferer, out isBiliImage);
+                        request = CreateRequest(requestUrl, includeBiliReferer: includeReferer, out isBiliImage, out rawBytesMode);
                     }
                     catch (System.Exception)
                     {
@@ -298,19 +325,81 @@ namespace ABPlayer
                     }
 
                     long responseCode = 0;
+                    byte[] rawBytes = null;
+                    bool httpSuccess = false;
                     try
                     {
                         yield return request.SendWebRequest();
                         responseCode = request.responseCode;
                         if (version == generation && request.result == UnityWebRequest.Result.Success)
                         {
-                            image = DownloadHandlerTexture.GetContent(request);
-                            ok = image != null;
+                            httpSuccess = true;
+                            if (rawBytesMode)
+                            {
+                                rawBytes = request.downloadHandler?.data;
+                            }
+                            else
+                            {
+                                image = DownloadHandlerTexture.GetContent(request);
+                                ok = image != null;
+                            }
                         }
                     }
                     finally
                     {
                         request.Dispose();
+                    }
+
+                    if (httpSuccess && rawBytesMode && version == generation && rawBytes != null && rawBytes.Length > 16)
+                    {
+#if UNITY_ANDROID && !UNITY_EDITOR
+                        if (HasWebpMagic(rawBytes))
+                        {
+                            long jobId = 0;
+                            try
+                            {
+                                using var bridge = new AndroidJavaClass("com.abplayer.xr.DouyinVrBridge");
+                                jobId = bridge.CallStatic<long>("submitWebpToJpeg", rawBytes);
+                            }
+                            catch (System.Exception)
+                            {
+                                jobId = 0;
+                            }
+                            if (jobId > 0)
+                            {
+                                byte[] converted = null;
+                                float deadline = Time.unscaledTime + 3.0f;
+                                while (version == generation && Time.unscaledTime < deadline)
+                                {
+                                    yield return null;
+                                    try
+                                    {
+                                        using var bridge = new AndroidJavaClass("com.abplayer.xr.DouyinVrBridge");
+                                        converted = bridge.CallStatic<byte[]>("takeWebpResult", jobId);
+                                    }
+                                    catch (System.Exception)
+                                    {
+                                        converted = System.Array.Empty<byte>();
+                                    }
+                                    if (converted != null) break;
+                                }
+                                rawBytes = converted;
+                            }
+                        }
+#endif
+                        if (version == generation && rawBytes != null && rawBytes.Length > 16 && !HasWebpMagic(rawBytes))
+                        {
+                            var tex = new Texture2D(2, 2, TextureFormat.RGB24, mipChain: true);
+                            if (tex.LoadImage(rawBytes, markNonReadable: true))
+                            {
+                                image = tex;
+                                ok = true;
+                            }
+                            else
+                            {
+                                Object.Destroy(tex);
+                            }
+                        }
                     }
 
                     if (ok || version != generation || !isBiliImage)

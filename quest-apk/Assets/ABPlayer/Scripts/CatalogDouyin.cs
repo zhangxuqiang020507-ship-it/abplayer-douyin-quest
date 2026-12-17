@@ -13,6 +13,7 @@ namespace ABPlayer
         };
         bool returningFromDouyinLogin;
         bool douyinPrewarmScheduled;
+        bool pendingDouyinScrollTop;
         float nextDouyinPanelPoll;
         float douyinDiskCacheFlushAt = -1f;
         string douyinDiskCacheFlushTab = "";
@@ -37,7 +38,7 @@ namespace ABPlayer
                 At(header,tab.title,()=>SelectTab(key),x,y,tab.width,56,State.Tab==key);
                 x+=tab.width+12;
             }
-            At(header,"刷新",Reload,x,y,88,56);
+            At(header,"刷新",RefreshDouyin,x,y,88,56);
             At(header,"登录 / 网页",()=>OpenDouyinPanel(State.Tab=="following"?1:State.Tab=="collection"?2:State.Tab=="live"?4:3),x+100,y,148,56);
             float left=x+264;
             search=CatalogWidgets.Input(header,State.Tab=="lookup"?State.Search:"",
@@ -50,6 +51,24 @@ namespace ABPlayer
                 });
             Box((RectTransform)search.transform,left,Style.toolbarCenterY-Style.searchSize.y/2,
                 Style.panel.x-Style.inset-left,Style.searchSize.y);
+        }
+        void RefreshDouyin()
+        {
+            if(State==null) return;
+            pendingDouyinScrollTop=true;
+            if(State.Loading)
+            {
+                Repository?.Douyin?.Cancel();
+                State.Loading=false;
+                State.Version++;
+            }
+            if(State.Items.Count>0)
+            {
+                Feedback("正在刷新…");
+                Fetch(false);
+                return;
+            }
+            Reload();
         }
         internal void TryHydrateDouyinCache(CatalogBrowseState state)
         {

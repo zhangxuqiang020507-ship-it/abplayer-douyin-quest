@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -89,6 +91,7 @@ public final class DouyinVrBridge {
     }
 
     private static final ConcurrentHashMap<Long, RequestState> REQUESTS = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<Long, byte[]> WEBP_JOBS = new ConcurrentHashMap<>();
     private static final ExecutorService HTTP_POOL = new ThreadPoolExecutor(
             6, 6, 30L, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(64),
@@ -663,5 +666,36 @@ public final class DouyinVrBridge {
             if (cur instanceof AEADBadTagException || cur instanceof BadPaddingException) return true;
         }
         return false;
+    }
+
+    public static long submitWebpToJpeg(final byte[] data) {
+        if (data == null || data.length < 16) return 0L;
+        final long id = NEXT_REQ_ID.getAndIncrement();
+        try {
+            HTTP_POOL.execute(() -> {
+                byte[] encoded = new byte[0];
+                Bitmap bmp = null;
+                try {
+                    bmp = BitmapFactory.decodeByteArray(data, 0, data.length);
+                    if (bmp != null) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(4096, data.length));
+                        if (bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)) {
+                            encoded = out.toByteArray();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (bmp != null) bmp.recycle();
+                }
+                WEBP_JOBS.put(id, encoded);
+            });
+            return id;
+        } catch (RejectedExecutionException ignored) {
+            return 0L;
+        }
+    }
+
+    public static byte[] takeWebpResult(long id) {
+        return WEBP_JOBS.remove(id);
     }
 }
