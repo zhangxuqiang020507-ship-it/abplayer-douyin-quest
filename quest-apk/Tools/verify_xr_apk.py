@@ -275,7 +275,13 @@ def check_manifest(apk, debug, expected_code=None, expected_name=None):
     label = activity.get(ANDROID + "label", app.get(ANDROID + "label", ""))
     if label.startswith("@"):
         label = resource_string(apk.read("resources.arsc"), int(label[1:], 16))
-    require(label == "AB Player", f"unexpected app label {label!r}")
+    expected_label = "AB Player 双源版" if PACKAGE == "net.xuqiangzhang.abduo" else "AB Player"
+    require(label == expected_label, f"unexpected app label {label!r}")
+    if PACKAGE == "net.xuqiangzhang.abduo":
+        for kind, suffix in (("service", "DouyinVrService"), ("activity", "DouyinPanelActivity")):
+            components = [e for e in app.findall(kind) if e.get(ANDROID + "name") == JAVA_NAMESPACE + "." + suffix]
+            require(len(components) == 1 and components[0].get(ANDROID + "exported") == "false"
+                    and components[0].get(ANDROID + "process") == ":douyin", "Unexpected " + suffix)
     features = {n.get(ANDROID + "name") for n in root.findall("uses-feature")}
     permissions = {n.get(ANDROID + "name") for n in root.findall("uses-permission")}
     require("oculus.software.overlay_keyboard" in features, "missing Quest overlay keyboard feature")
@@ -750,6 +756,18 @@ def audit(path, debug, expected_code=None, expected_name=None):
                 pairing_symbols = {s for s in pairing_symbols if s.encode() + b"\0" not in data}
                 dex_count += 1
         require(not pairing_symbols, "missing Android pairing symbols: " + str(sorted(pairing_symbols)))
+        if PACKAGE == "net.xuqiangzhang.abduo":
+            required.update(JAVA_NAMESPACE + "." + name for name in ("DouyinVrBridge", "DouyinVrService", "DouyinPanelActivity"))
+            require({"BuildDouyinBar", "OpenDouyinLogin"} <= methods.get("ABPlayer.CatalogHomeView", set()), "Missing native Douyin toolbar")
+            if code >= 5:
+                require("BuildDouyinGlyph" in methods.get("ABPlayer.CatalogRail", set()), "Missing high contrast Douyin rail glyph")
+            if code >= 6:
+                require({"OpenDouyinPanel", "PollDouyinPanel"} <= methods.get("ABPlayer.CatalogHomeView", set()), "Missing Douyin panel sync")
+            if code >= 7:
+                require("RequestMoreDouyin" in methods.get("ABPlayer.CatalogHomeView", set()), "Missing Douyin pagination")
+                require("OnDouyinPageAppended" in methods.get("ABPlayer.VideoPlayerManager", set()), "Missing Douyin playlist append")
+            require({"Browse", "ResolveOnlineSource", "ParseShare"} <= methods.get("ABPlayer.DouyinClient", set()), "Missing Douyin catalog or source resolver")
+            require("UpdateDouyin" not in methods.get("ABPlayer.CatalogHomeView", set()), "Legacy webpage texture loop still present")
         require(required <= classes, "missing DEX class definitions: " + str(sorted(required - classes)))
         require((JAVA_NAMESPACE + ".OutputProbe" in classes) == debug, "Java output probe build type mismatch")
         recorder = {JAVA_NAMESPACE + ".debugrec." + n for n in ("ScreenRecorder", "ScreenRecordActivity", "ScreenRecordService")}

@@ -362,6 +362,14 @@ namespace ABPlayer
 
         public static float ComputeOutwardPadNormForLocalHeight(float localScreenHeight) => ComputeCurrentOutwardPadNorm();
 
+        public static void SyncOutwardFeatherPresentation()
+        {
+            var inst = Instance;
+            MyVulkanSurfacePlugin.Instance?.SyncFlatOverlayGeometryParameters(true);
+            MyVulkanSurfacePlugin.Instance?.SyncFlatOverlayImmersiveParameters(true);
+            inst?.syncShaderVariable?.ForceSync();
+        }
+
         public static void SetOutwardFeatherMode(bool enabled, bool persist = false)
         {
             var inst = Instance;
@@ -377,11 +385,12 @@ namespace ABPlayer
                     PlayerPrefs.Save();
                 }
             }
+            if (changed || persist)
+            {
+                SyncOutwardFeatherPresentation();
+            }
             if (changed)
             {
-                MyVulkanSurfacePlugin.Instance?.SyncFlatOverlayGeometryParameters(true);
-                MyVulkanSurfacePlugin.Instance?.SyncFlatOverlayImmersiveParameters(true);
-                inst.syncShaderVariable?.Sync();
                 OnOutwardFeatherModeChanged?.Invoke(enabled);
             }
         }

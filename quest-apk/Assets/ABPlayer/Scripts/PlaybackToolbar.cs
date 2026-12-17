@@ -752,6 +752,29 @@ namespace ABPlayer
             if (sync) sync._Immersive = value ? 1 : 0;
         }
 
+        public void RefreshFeedMetadata(Feed value)
+        {
+            if (!transport || value == null || feed == null) return;
+            if (!ReferenceEquals(feed, value) && !string.Equals(feed.uuid, value.uuid, StringComparison.Ordinal)) return;
+            feed = value;
+            if (view.TopBarTittle)
+            {
+                string nextTitle = feed.title ?? "";
+                if (!string.Equals(view.TopBarTittle.text, nextTitle, StringComparison.Ordinal))
+                {
+                    titleMarquee?.ResetImmediate();
+                    view.TopBarTittle.rectTransform.anchoredPosition = Vector2.zero;
+                    view.TopBarTittle.text = nextTitle;
+                }
+            }
+            if (view.TopBarCreatorName)
+            {
+                string nextAuthor = string.IsNullOrEmpty(feed.author) ? (feed.user_name ?? "") : feed.author;
+                if (!string.Equals(view.TopBarCreatorName.text, nextAuthor, StringComparison.Ordinal))
+                    view.TopBarCreatorName.text = nextAuthor;
+            }
+        }
+
         public void BindFeed(Feed value)
         {
             if (!transport) return;

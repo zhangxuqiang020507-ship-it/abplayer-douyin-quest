@@ -134,6 +134,7 @@ namespace ABPlayer
 #endif
             uploaderHeaderAvatar = null;
             uploaderHeaderTitle = null;
+            if(Source=="douyin"){BuildDouyinBar();return;}
             if (InPcFolders)
             {
                 search = null;

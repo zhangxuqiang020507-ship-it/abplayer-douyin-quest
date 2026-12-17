@@ -1721,6 +1721,20 @@ namespace ABPlayer.Editor
                     {
                         UnityEngine.Object.DestroyImmediate(preStartHost);
                     }
+                    // Regression guard: forcing shader resync across video switches must keep user-enabled outward feather.
+                    Relighted.SetFeatherLink3D(false, persist: false);
+                    Relighted.SetOutwardFeatherMode(true, persist: false);
+                    var syncVar = Relighted.GetSyncShaderVariable();
+                    if (syncVar && glowMat)
+                    {
+                        glowMat.SetFloat("_OutwardFeatherMode", 0f);
+                        glowMat.SetFloat("_OutwardPadMetres", 0f);
+                        syncVar.ForceSync();
+                        Require(Relighted.GetOutwardFeatherMode() &&
+                            glowMat.GetFloat("_OutwardFeatherMode") > 0.5f &&
+                            glowMat.GetFloat("_OutwardPadMetres") > 0.015f,
+                            "ForceSync after video switch must keep outward feather enabled on glow material");
+                    }
                 }
                 finally
                 {

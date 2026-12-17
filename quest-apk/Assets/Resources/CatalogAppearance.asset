@@ -25,7 +25,7 @@ MonoBehaviour:
   textFont: {fileID: 11400000, guid: 4e8fa0cff2742dc4dbc6f678493b2d38, type: 2}
   panel: {x: 1920, y: 1080}
   railWidth: 68
-  railHeight: 240
+  railHeight: 288
   columns: 3
   inset: 69
   gridInset: 47.5

@@ -242,7 +242,20 @@ namespace ABPlayer
                 home.Network.BindCover(cover,media.Cover,null);
                 if(avatar.gameObject.activeSelf) home.Network.BindCover(avatar,media.Avatar,defaultAvatar);
             }
+            if(!group && DouyinClient.NeedsMetadataEnrichment(media))
+                home.RequestDouyinMetadataEnrichment(media);
             Refresh();
+        }
+        internal void RefreshMetadata()
+        {
+            if(media==null || media.Group!=null) return;
+            title.text=media.Title ?? "";
+            author.text=media.Author ?? "";
+            var seconds=Mathf.FloorToInt(media.Duration);
+            duration.text=TimeSpan.FromSeconds(Math.Max(0,seconds)).ToString(seconds>=3600 ? @"h\:mm\:ss" : @"m\:ss");
+            duration.transform.parent.gameObject.SetActive(seconds>0);
+            if(!string.IsNullOrEmpty(media.Cover) && cover && cover.texture==null)
+                home.Network.BindCover(cover,media.Cover,null);
         }
         void BindGroup()
         {
@@ -299,7 +312,7 @@ namespace ABPlayer
         public void OnPointerDown(PointerEventData e)
         {
             consumed=false;
-            if(media==null || media.Group!=null || media.Native || cache?.Full==true || cache?.Active==true ||
+            if(media==null || media.Source=="douyin" || media.Group!=null || media.Native || cache?.Full==true || cache?.Active==true ||
                home.Repository.Busy(media) || !home.Repository.Capabilities.CanUseRtx3D) return;
             pointer=e; started=Time.unscaledTime;
         }

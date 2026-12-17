@@ -948,6 +948,7 @@ namespace ABPlayer
             if (mat.HasProperty(PropOnDevice3D)) mat.SetFloat(PropOnDevice3D, 0f);
             if (mat.HasProperty(PropCornerRNorm)) mat.SetFloat(PropCornerRNorm, 0f);
             if (mat.HasProperty(PropFeatherWidth)) mat.SetFloat(PropFeatherWidth, 0f);
+            if (mat.HasProperty(PropOutwardFeatherMode)) mat.SetFloat(PropOutwardFeatherMode, 0f);
             if (mat.HasProperty(PropSrcBlend)) mat.SetFloat(PropSrcBlend, (float)BlendMode.SrcAlpha);
             if (mat.HasProperty(PropDstBlend)) mat.SetFloat(PropDstBlend, (float)BlendMode.OneMinusSrcAlpha);
             if (mat.HasProperty(PropSrcBlendAlpha)) mat.SetFloat(PropSrcBlendAlpha, (float)BlendMode.One);
@@ -1006,7 +1007,7 @@ namespace ABPlayer
                         screenMat.SetFloat(PropRelightBlend, glowMat.GetFloat("_RelightBlend"));
                 }
                 if (screenMat.HasProperty(PropOutwardFeatherMode))
-                    screenMat.SetFloat(PropOutwardFeatherMode, Relighted.GetOutwardFeatherMode() ? 1f : 0f);
+                    screenMat.SetFloat(PropOutwardFeatherMode, Relighted.ComputeCurrentOutwardPadNorm());
             }
             else
             {

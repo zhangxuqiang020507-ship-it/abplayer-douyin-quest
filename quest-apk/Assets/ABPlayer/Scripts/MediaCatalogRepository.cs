@@ -323,6 +323,7 @@ namespace ABPlayer
         public readonly SpatialClient Spatial;
         public readonly AvmClient Avm;
         public readonly BilibiliClient Bilibili;
+        public readonly DouyinClient Douyin = new();
 
         readonly Dictionary<string, SpatialCacheItem> jobs = new();
         readonly Dictionary<string, SpatialCacheItem> jobsByKey = new();
@@ -367,6 +368,10 @@ namespace ABPlayer
                 string url = media.MovieId == 0 ? Spatial.Stream2DUrl("local", media.Uri) : "";
                 done(string.IsNullOrEmpty(url) ? null :
                     PlaybackSourceDescriptor.FromSingleUrl(media.CanonicalKey, "local", url, seekable: true, bypassCache: true));
+                yield break;
+            }
+            if(media?.Source=="douyin"){
+                yield return Douyin.ResolveOnlineSource(media,done);
                 yield break;
             }
             yield return Bilibili.ResolveOnlineSource(media, partPage, preferredQuality, done, forceRefresh);

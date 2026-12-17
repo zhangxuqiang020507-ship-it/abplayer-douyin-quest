@@ -10,6 +10,21 @@
     <uses-permission android:name="com.oculus.permission.EYE_TRACKING" tools:node="remove"/>
     <application android:icon="@mipmap/app_icon" android:roundIcon="@mipmap/app_icon_round" android:banner="@drawable/abplayer_launcher_banner" android:label="@string/app_name">
         <meta-data android:name="unity.splash-enable" android:value="false" tools:replace="android:value"/>
+        <service android:name="com.abplayer.xr.DouyinVrService" android:process=":douyin"
+                 android:exported="false" android:stopWithTask="true"/>
+        <activity android:name="com.abplayer.xr.DouyinPanelActivity"
+                  android:exported="false" android:process=":douyin"
+                  android:hardwareAccelerated="true" android:resizeableActivity="true"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="com.oculus.intent.category.2D"/>
+            </intent-filter>
+            <layout android:defaultWidth="1190dp" android:defaultHeight="720dp"
+                    android:minWidth="580dp" android:minHeight="400dp"/>
+        </activity>
         <!-- Required on API 31+ (targetSdk 34) so LiteRT 2.4.1 ML Drift GPU can dlopen vendor OpenCL drivers (mirrors official LiteRT v2.4.1 AndroidManifest). -->
         <uses-native-library android:name="libOpenCL.so" android:required="false"/>
         <uses-native-library android:name="libOpenCL-car.so" android:required="false"/>

@@ -278,5 +278,17 @@ namespace ABPlayer
             }
         }
 
+        public void RefreshFeedMetadata(ABPlayer.Models.Feed feed)
+        {
+            if (feed == null) return;
+            toolbar?.RefreshFeedMetadata(feed);
+            if (videoProgressController != null)
+            {
+                long durMs = (long)(feed.GetEffectiveDurationSeconds() * 1000f);
+                if (durMs > 0)
+                    videoProgressController.SetTotalDuration(durMs);
+            }
+        }
+
     }
 }

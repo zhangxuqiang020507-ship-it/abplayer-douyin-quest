@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+          xmlns:horizonos="http://schemas.horizonos/sdk"
+          package="net.xuqiangzhang.abduo" android:versionName="1.2.2-duo.1" android:versionCode="1" android:installLocation="auto">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
+    <horizonos:uses-horizonos-sdk horizonos:minSdkVersion="69" horizonos:targetSdkVersion="209"/>
+    <application android:label="AB Player 双源版" android:icon="@*com.abplayer.vr:mipmap/app_icon"
+        android:roundIcon="@*com.abplayer.vr:mipmap/app_icon_round"
+        android:banner="@*com.abplayer.vr:drawable/abplayer_launcher_banner"
+        android:networkSecurityConfig="@*com.abplayer.vr:xml/network_sec_config"
+        android:appComponentFactory="androidx.core.app.CoreComponentFactory"
+        android:allowBackup="false" android:extractNativeLibs="true" android:hardwareAccelerated="true">
+        <activity android:name="net.xuqiangzhang.abduo.DuoHomeActivity"
+            android:exported="true" android:screenOrientation="landscape" android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:resizeableActivity="true" android:process=":home"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="com.oculus.intent.category.2D"/>
+                <category android:name="com.oculus.intent.category.VR_HOME_LAUNCHER"/>
+                <category android:name="com.oculus.intent.category.OVERLAY_LAUNCHER"/>
+            </intent-filter>
+            <layout android:defaultWidth="920dp" android:defaultHeight="580dp" android:minWidth="550dp" android:minHeight="380dp"/>
+        </activity>
+        <activity android:name="com.abplayer.xr.AbPlayerActivity" android:label="AB Player 双源版 · 影院"
+            android:theme="@*com.abplayer.vr:style/UnityThemeSelector"
+            android:screenOrientation="landscape" android:resizeableActivity="false"
+            android:launchMode="singleTask" android:exported="false"
+            android:taskAffinity="net.xuqiangzhang.abduo.cinema"
+            android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|fontScale|layoutDirection|density">
+            <meta-data android:name="unityplayer.UnityActivity" android:value="true"/>
+            <meta-data android:name="com.oculus.vr.focusaware" android:value="true"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="com.oculus.intent.category.VR"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

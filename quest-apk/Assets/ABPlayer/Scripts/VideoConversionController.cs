@@ -439,6 +439,8 @@ namespace ABPlayer
             return "";
         }
         readonly List<CatalogMedia> activePlaylist = new();
+        CatalogBrowseState douyinSource;
+        bool pendingDouyinStep;
         int activePlaylistIndex = -1;
         bool randomStreamActive;
         readonly List<CatalogMedia> randomHistory = new();
@@ -539,6 +541,75 @@ namespace ABPlayer
             for (int i = state.Items.Count - added; i < state.Items.Count; i++)
                 activePlaylist.Add(state.Items[i]);
             if (added > 0) MaybeExpandRandomPoolInBackground();
+        }
+
+        internal void SyncDouyinMetadata(string videoId, DouyinClient.DouyinMeta meta, CatalogMedia source = null)
+        {
+            string id = DouyinClient.VideoId(videoId);
+            if (id.Length == 0) return;
+            for (int i = 0; i < activePlaylist.Count; i++)
+            {
+                var item = activePlaylist[i];
+                if (item != null && string.Equals(item.Source, "douyin", StringComparison.OrdinalIgnoreCase) &&
+                    DouyinClient.VideoId(item.Uri) == id)
+                {
+                    if (source != null) DouyinClient.MergeMedia(item, source);
+                    DouyinClient.MergeMetadata(item, meta.Title, meta.Author, meta.Cover, meta.Duration);
+                }
+            }
+            var feed = CurrentPlayingFeed;
+            if (feed == null) return;
+            string feedId = feed.catalogMedia != null &&
+                string.Equals(feed.catalogMedia.Source, "douyin", StringComparison.OrdinalIgnoreCase)
+                ? DouyinClient.VideoId(feed.catalogMedia.Uri)
+                : "";
+            if (feedId != id) return;
+            if (feed.catalogMedia != null)
+            {
+                if (source != null) DouyinClient.MergeMedia(feed.catalogMedia, source);
+                DouyinClient.MergeMetadata(feed.catalogMedia, meta.Title, meta.Author, meta.Cover, meta.Duration);
+            }
+            bool changed = false;
+            string nextTitle = !DouyinClient.IsPlaceholderTitle(meta.Title) ? meta.Title
+                : (feed.catalogMedia != null && !DouyinClient.IsPlaceholderTitle(feed.catalogMedia.Title) ? feed.catalogMedia.Title : "");
+            if (!string.IsNullOrEmpty(nextTitle) && (DouyinClient.IsPlaceholderTitle(feed.title) || !string.Equals(feed.title, nextTitle, StringComparison.Ordinal)))
+            {
+                feed.title = nextTitle;
+                changed = true;
+            }
+            string nextAuthor = !DouyinClient.IsPlaceholderAuthor(meta.Author) ? meta.Author
+                : (feed.catalogMedia != null && !DouyinClient.IsPlaceholderAuthor(feed.catalogMedia.Author) ? feed.catalogMedia.Author : "");
+            if (!string.IsNullOrEmpty(nextAuthor) && (DouyinClient.IsPlaceholderAuthor(feed.author) || !string.Equals(feed.author, nextAuthor, StringComparison.Ordinal)))
+            {
+                feed.author = nextAuthor;
+                feed.user_name = nextAuthor;
+                changed = true;
+            }
+            if (meta.Duration > 0f && feed.duration <= 0f)
+            {
+                feed.duration = meta.Duration;
+                changed = true;
+            }
+            if (changed)
+            {
+                topBar?.RefreshFeedMetadata(feed);
+                PlayerApp.GetPanoModeController()?.UpdateFeedInfo(feed);
+            }
+        }
+
+        internal void OnDouyinPageAppended(CatalogBrowseState state,int added)
+        {
+            if(douyinSource!=state || !inFeed || CurrentPlayingFeed?.catalogMedia?.Source!="douyin")return;
+            for(int i=state.Items.Count-added;i<state.Items.Count;i++)activePlaylist.Add(state.Items[i]);
+            if(!pendingDouyinStep)return;
+            pendingDouyinStep=false;
+            if(added>0)SwitchAdjacentMedia(1);
+            else topBar?.ShowFeedback("暂未刷到新作品，请稍后再试",1.8f);
+        }
+        bool FetchDouyinNext()
+        {
+            return douyinSource!=null && CatalogHomeView.Instance &&
+                CatalogHomeView.Instance.RequestMoreDouyin(douyinSource);
         }
 
         void RememberDisplayedShort()
@@ -682,6 +753,7 @@ namespace ABPlayer
 
         public void SetActivePlaylist(IReadOnlyList<CatalogMedia> items, CatalogMedia current = null)
         {
+            douyinSource=null;pendingDouyinStep=false;
             activePlaylist.Clear();
             if (items != null)
             {
@@ -708,6 +780,12 @@ namespace ABPlayer
         public bool SwitchAdjacentMedia(int direction)
         {
             if (!inFeed || direction == 0 || IsPanoramicPlayback) return false;
+            pendingDouyinStep=false;
+            if(direction>0 && activePlaylistIndex==activePlaylist.Count-1 && FetchDouyinNext()){
+                pendingDouyinStep=true;
+                topBar?.ShowFeedback("正在加载下一条…",1.6f);
+                return true;
+            }
             // The first frame can arrive between Update and a swipe in the same frame.
             if (randomStreamActive) RememberDisplayedShort();
             int step = direction > 0 ? 1 : -1;
@@ -918,6 +996,7 @@ namespace ABPlayer
             };
             ResetRandomStreamState();
             ClearAdjacentPreload();
+            douyinSource=null;pendingDouyinStep=false;
             activePlaylist.Clear();
             activePlaylistIndex = -1;
             PlayerApp.GetViewModel()?.SwitchToFeedStreamView();
@@ -933,7 +1012,7 @@ namespace ABPlayer
             IReadOnlyList<CatalogMedia> playlist = null,
             bool randomMode = false,
             CatalogBrowseState randomBrowseState = null,
-            bool preserveRandomHistory = false, bool force3D = false)
+            bool preserveRandomHistory = false, bool force3D = false, CatalogBrowseState douyinState = null)
         {
             if(media==null)return;
             // Adjacent navigation has no explicit part argument. Preserve the
@@ -941,7 +1020,7 @@ namespace ABPlayer
             if (part <= 0 && media.IsPcFile)
                 part = media.FileId;
             PreferFlatPreviewForCurrentFeed = false;
-            if(playlist!=null) SetActivePlaylist(playlist,media);
+            if(playlist!=null){SetActivePlaylist(playlist,media);douyinSource=douyinState;}
             else if(activePlaylist.Count==0) SetActivePlaylist(new[] { media },media);
             else
             {
@@ -990,6 +1069,7 @@ namespace ABPlayer
             PlayerApp.GetAppModel()?.SetCurrentFeed(feed);
             PlayerApp.GetViewModel()?.SwitchToFeedStreamView();
             PlayFeed(feed,activePlaylistIndex >= 0 ? activePlaylistIndex : 0);
+            if(media.Source=="douyin" && activePlaylistIndex>=activePlaylist.Count-4) FetchDouyinNext();
         }
         bool stereoFromConvertedTrack;
         bool autoFallback2DUsed;

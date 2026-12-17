@@ -473,6 +473,12 @@ namespace ABPlayer
             if (saveAt >= 0) SaveBrightness(pendingBrightness);
         }
 
+        private void OnEnable()
+        {
+            RefreshImmersiveRelightVisual();
+            RefreshFeatherControlsVisual();
+        }
+
         private void OnDisable() => FlushBrightness();
         private void OnApplicationPause(bool paused) { if (paused) FlushBrightness(); }
 

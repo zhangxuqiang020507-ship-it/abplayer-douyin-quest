@@ -42,6 +42,30 @@ namespace ABPlayer
         public float CurrentRelightBlend => _currentRelightBlend;
         public float CurrentImmersive => _currentImmersive;
 
+        private void OnEnable()
+        {
+            InvalidateCache();
+        }
+
+        public void InvalidateCache()
+        {
+            _lastHalfWidth = -1f;
+            _lastHalfHeight = -1f;
+            _lastUIParentSize = -1f;
+            _lastImmersive = -1f;
+            _lastSliderValue = -1f;
+            _lastRelightBlend = -1f;
+            _lastOutwardFeatherMode = -1f;
+            _lastOutwardPadMetres = -1f;
+            _lastHorizontalDisparityAdjustment = -1f;
+        }
+
+        public void ForceSync()
+        {
+            InvalidateCache();
+            Sync();
+        }
+
         private void Start()
         {
             if (_transitionSpeed <= 0f) _transitionSpeed = 3f;
@@ -76,11 +100,13 @@ namespace ABPlayer
 
         private void SetSpatialVideoGlowingParameters(float screenWidth, float screenHeight, float uiParentSize)
         {
-            if (_spatialVideoGlowingMaterial == null)
+            var currentGlowMat = Relighted.GetSptialVideoGlowingMaterial();
+            if (currentGlowMat != _spatialVideoGlowingMaterial)
             {
-                _spatialVideoGlowingMaterial = Relighted.GetSptialVideoGlowingMaterial();
-                if (_spatialVideoGlowingMaterial == null) return;
+                _spatialVideoGlowingMaterial = currentGlowMat;
+                InvalidateCache();
             }
+            if (_spatialVideoGlowingMaterial == null) return;
 
             float halfW = screenWidth * 0.5f;
             float halfH = screenHeight * 0.5f;

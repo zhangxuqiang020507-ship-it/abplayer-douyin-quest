@@ -21,6 +21,7 @@ namespace ABPlayer
         static readonly RailEntry[] DefaultEntries =
         {
             new("bilibili", "B站", 0),
+            new("douyin", "抖音", -1),
             new(AvmFolderBrowser.Tab, "PC 文件夹", -1),
             new("local", "AVM 片匣", 2),
             new("tasks", "任务", 3),
@@ -83,7 +84,9 @@ namespace ABPlayer
                 stripes[i] = Surface(stripe, style.accent, false);
                 var icon = b.transform.Find("icon").GetComponent<Image>();
                 icon.enabled = false;
-                if (entry.Route == AvmFolderBrowser.Tab)
+                if (entry.Route == "douyin")
+                    BuildDouyinGlyph(b, icon, effects[i]);
+                else if (entry.Route == AvmFolderBrowser.Tab)
                     FolderGlyph(icon.transform, 22f, Color.white);
                 else
                 {
@@ -113,6 +116,110 @@ namespace ABPlayer
             tip = Text(tipRoot, "Name", "", 13, Color.white, true);
             Stretch(tip.rectTransform);
             tipRoot.gameObject.SetActive(false);
+        }
+
+        static Texture2D douyinGlyphTexture;
+
+        static void BuildDouyinGlyph(Button button, Image icon, ButtonHoverAlphaEffect effect)
+        {
+            // Reuse the stock 44x44 rail button styling, hover/selection alpha and 22x22 icon box.
+            var graphic = Rect(icon.transform, "Source").gameObject.AddComponent<RawImage>();
+            Stretch(graphic.rectTransform);
+            graphic.texture = GetOrCreateDouyinGlyphTexture();
+            graphic.color = Color.white;
+            graphic.raycastTarget = false;
+        }
+
+        static Texture2D GetOrCreateDouyinGlyphTexture()
+        {
+            if (douyinGlyphTexture) return douyinGlyphTexture;
+            const int size = 128;
+            var tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = "DouyinRailGlyph",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+                hideFlags = HideFlags.DontSave
+            };
+            var pixels = new Color32[size * size];
+            const float aa = 2.4f / size;
+            // Centered monochrome music-note silhouette matching the stroke weight of CatalogNavigation icons.
+            const float strokeHalf = 0.115f;
+            const float stemX = 0.14f;
+            const float stemBottomY = -0.34f;
+            const float stemTopY = 0.72f;
+            const float loopCx = -0.17f;
+            const float loopCy = -0.34f;
+            const float loopR = 0.31f;
+            const float flagCx = 0.64f;
+            const float flagCy = 0.72f;
+            const float flagR = 0.50f;
+
+            for (int py = 0; py < size; py++)
+            {
+                float y = ((py + 0.5f) / size) * 2f - 1f;
+                for (int px = 0; px < size; px++)
+                {
+                    float x = ((px + 0.5f) / size) * 2f - 1f;
+                    // 1. Vertical stem capsule from (stemX, stemBottomY) to (stemX, stemTopY).
+                    float sy = Mathf.Clamp(y, stemBottomY, stemTopY);
+                    float dStem = Vector2.Distance(new Vector2(x, y), new Vector2(stemX, sy)) - strokeHalf;
+
+                    // 2. Bottom open note loop: arc from 0 deg (right, tangent to stem) clockwise through
+                    // bottom (-90 deg) and left (180 deg) up to 112 deg (upper-left opening).
+                    float lx = x - loopCx;
+                    float ly = y - loopCy;
+                    float lAng = Mathf.Atan2(ly, lx); // [-pi, pi]
+                    float dLoop;
+                    const float openEnd = 1.95f; // ~112 deg
+                    if (lAng <= 0.05f || lAng >= openEnd)
+                    {
+                        dLoop = Mathf.Abs(Mathf.Sqrt(lx * lx + ly * ly) - loopR) - strokeHalf;
+                    }
+                    else
+                    {
+                        float p1x = loopCx + loopR * Mathf.Cos(openEnd);
+                        float p1y = loopCy + loopR * Mathf.Sin(openEnd);
+                        float d1 = Vector2.Distance(new Vector2(x, y), new Vector2(p1x, p1y)) - strokeHalf;
+                        float p2x = loopCx + loopR;
+                        float p2y = loopCy;
+                        float d2 = Vector2.Distance(new Vector2(x, y), new Vector2(p2x, p2y)) - strokeHalf;
+                        dLoop = Mathf.Min(d1, d2);
+                    }
+
+                    // 3. Upper-right TikTok/Douyin flag arc: quarter circle centered at (flagCx, flagCy),
+                    // sweeping from -180 deg (left, tangent to stem top) to -92 deg (bottom-right tip).
+                    float fx = x - flagCx;
+                    float fy = y - flagCy;
+                    float fAng = Mathf.Atan2(fy, fx);
+                    float dFlag;
+                    const float flagStart = -Mathf.PI;
+                    const float flagEnd = -1.60f; // ~-92 deg
+                    if (fAng >= flagStart && fAng <= flagEnd)
+                    {
+                        dFlag = Mathf.Abs(Mathf.Sqrt(fx * fx + fy * fy) - flagR) - strokeHalf;
+                    }
+                    else
+                    {
+                        float e1x = flagCx - flagR;
+                        float e1y = flagCy;
+                        float d1 = Vector2.Distance(new Vector2(x, y), new Vector2(e1x, e1y)) - strokeHalf;
+                        float e2x = flagCx + flagR * Mathf.Cos(flagEnd);
+                        float e2y = flagCy + flagR * Mathf.Sin(flagEnd);
+                        float d2 = Vector2.Distance(new Vector2(x, y), new Vector2(e2x, e2y)) - strokeHalf;
+                        dFlag = Mathf.Min(d1, d2);
+                    }
+
+                    float d = Mathf.Min(dStem, Mathf.Min(dLoop, dFlag));
+                    float alpha = Mathf.Clamp01(0.5f - d / aa);
+                    byte a = (byte)Mathf.RoundToInt(alpha * 255f);
+                    pixels[py * size + px] = new Color32(255, 255, 255, a);
+                }
+            }
+            tex.SetPixels32(pixels);
+            tex.Apply(false, true);
+            douyinGlyphTexture = tex;
+            return tex;
         }
 
         float CenterForSlot(int visibleIndex, int visibleCount)

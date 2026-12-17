@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="net.xuqiangzhang.douyinpanel" android:versionCode="1" android:versionName="0.1.0">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34" />
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+    <queries><package android:name="com.abplayer.vr"/></queries>
+    <application android:allowBackup="false" android:usesCleartextTraffic="false"
+        android:label="抖音网页窗" android:icon="@drawable/panel"
+        android:hardwareAccelerated="true" android:resizeableActivity="true"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name="com.abplayer.xr.DouyinPanelActivity"
+           android:windowSoftInputMode="adjustResize" android:exported="true"
+           android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

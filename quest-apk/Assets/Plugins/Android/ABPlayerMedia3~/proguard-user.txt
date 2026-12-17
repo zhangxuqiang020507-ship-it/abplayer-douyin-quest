@@ -15,6 +15,7 @@
 -keep class com.abplayer.xr.ExternalLaunchParser { public *; }
 -keep class com.abplayer.xr.BiliAccountBridge { public *; }
 -keep class com.abplayer.xr.BiliWebLoginBridge { public *; }
+-keep class com.abplayer.xr.DouyinVrBridge { public *; }
 -keep class com.abplayer.xr.BiliWebLoginBridge$* { public *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;

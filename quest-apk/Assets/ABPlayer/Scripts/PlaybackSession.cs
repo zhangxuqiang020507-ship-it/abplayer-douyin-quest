@@ -116,18 +116,35 @@ namespace ABPlayer
         public void OnTrackedFlatFrame(string payload)
         {
             if (PlaybackError != null || !IsCurrentEvent(payload) || !isFlatOverlayModeActive || panoRequested) return;
+            bool firstFlatFrame = !flatFrameReady;
             flatFrameReady = nativeSessionConfirmed = true;
             if (nativeTexture && NativeBuffersThisSelection > 0) PresentFrame(nativeTexture, true);
             else { HasFrame = true; SetPlaybackState(wantsPlay && _isPlyaingByAndroid, false); }
+            if (firstFlatFrame)
+            {
+                SyncFlatOverlayGeometryParameters(true);
+                SyncFlatOverlayImmersiveParameters(true);
+                Relighted.GetSyncShaderVariable()?.ForceSync();
+            }
         }
 
         [UnityEngine.Scripting.Preserve]
         public void OnTrackedUnityFrame(string payload)
         {
             if (PlaybackError != null || !IsCurrentEvent(payload) || panoRequested) return;
+            bool firstUnityFrame = !unityRgbFrameReady;
             unityRgbFrameReady = nativeSessionConfirmed = true;
             if (nativeTexture && NativeBuffersThisSelection > 0) PresentFrame(nativeTexture, true);
             else { HasFrame = true; SetPlaybackState(wantsPlay && _isPlyaingByAndroid, false); }
+            if (firstUnityFrame)
+            {
+                if (isFlatOverlayModeActive)
+                {
+                    SyncFlatOverlayGeometryParameters(true);
+                    SyncFlatOverlayImmersiveParameters(true);
+                }
+                Relighted.GetSyncShaderVariable()?.ForceSync();
+            }
         }
 
         [UnityEngine.Scripting.Preserve]
@@ -225,6 +242,10 @@ namespace ABPlayer
             SetPanoDisparity(0f);
             CurrentTrackId = "";
             lastNativeAspect = 16f / 9f;
+            flatEnvHoleModeInitialized = false;
+            lastFlatHeight = -1f;
+            lastFlatAspect = -1f;
+            lastFlatOutwardPad = -1f;
             flatFrameReady = false;
             unityRgbFrameReady = false;
             lastNativeFrameSeq = 0;
@@ -762,7 +783,9 @@ namespace ABPlayer
                 ExternalTextureCreatedEvent?.Invoke(texture);
             }
             if (IsAndroidPlayer && !panoRequested && !flatFrameReady && !unityRgbFrameReady && !OnDevice3DMeshActive) return;
+            bool hadFrame = HasFrame;
             HasFrame = true;
+            if (!hadFrame) Relighted.GetSyncShaderVariable()?.ForceSync();
             if (!IsAndroidPlayer && onDeviceDepth && onDeviceDepth.IsActive)
             {
                 desktopFrameSeq++;

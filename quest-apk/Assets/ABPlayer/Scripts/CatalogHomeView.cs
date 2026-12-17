@@ -43,7 +43,7 @@ namespace ABPlayer
         public CatalogDetailDrawer Drawer { get; private set; }
         public static CatalogHomeView Instance { get; private set; }
         readonly Dictionary<string,CatalogBrowseState> states = new();
-        readonly Dictionary<string,string> tabs = new() { {"bilibili","recommend"},{"local","movies"},{AvmFolderBrowser.Tab,AvmFolderBrowser.Tab} };
+        readonly Dictionary<string,string> tabs = new() { {"bilibili","recommend"},{"douyin","recommend"},{"local","movies"},{AvmFolderBrowser.Tab,AvmFolderBrowser.Tab} };
         readonly Material[] frames=new Material[4];
         readonly Material[] avmFrames=new Material[4];
         readonly Material[] taskFrames=new Material[4];
@@ -139,6 +139,7 @@ namespace ABPlayer
         }
         void OnDestroy()
         {
+            if(Network)Repository?.Douyin.Cancel();
             CloseSearchSuggestions();
             ClosePhoto(false);
             DisposePhotoResources();
@@ -154,6 +155,7 @@ namespace ABPlayer
         void Update()
         {
             if(!ready) return;
+            PollDouyinPanel();
             if (IsPhotoOpen) TickPhoto();
             else rail.Tick();
             if(toastBox.gameObject.activeSelf && Time.unscaledTime>toastUntil) toastBox.gameObject.SetActive(false);
@@ -175,8 +177,12 @@ namespace ABPlayer
                 };
             }
         }
-        void Remember()
+        void Remember(bool preserveFeed=false)
         {
+            if (Source=="douyin" && !preserveFeed) {
+                Repository.Douyin.Cancel();
+                if(State.Loading){State.Loading=false;State.Version++;}
+            }
             CloseSearchSuggestions();
             ClosePhoto(false);
             if(visible && !InTasks && Grid) State.Offset=Offset;
@@ -187,7 +193,7 @@ namespace ABPlayer
         void OnView(ViewModel.PlayerView view)
         {
             bool next=view?.ViewType==ViewModel.PlayerViewType.Search;
-            if(!next && visible) Remember();
+            if(!next && visible) Remember(view?.IsFeedStream==true);
             visible=next;
             if(visible)
             {
@@ -492,11 +498,13 @@ namespace ABPlayer
                     string.Equals(postSubmitSuggest, State.Search ?? "", StringComparison.OrdinalIgnoreCase))
                     RequestSearchSuggestions(postSubmitSuggest, delaySeconds: 0f);
                 if(IsCacheTab) UpdateCached();
+                else if(Source=="douyin" && !State.Loaded && State.Items.Count==0) TryHydrateDouyinCache(State);
                 DrawGrid(true);
                 if(!IsCacheTab && !State.Loaded && !State.Loading) Fetch(false);
             }
             rail.Refresh();
             UpdateServiceHint(Repository.Capabilities);
+            ScheduleDouyinPrewarm();
         }
         bool IsCacheTab => State.Tab=="cache" || State.Tab=="favorites" || State.Tab=="converted" || State.Tab==AvmFolderBrowser.Recent;
         void UpdateCached()
@@ -594,6 +602,7 @@ namespace ABPlayer
                 CatalogPage page=null;
                 string category=state.Tab;
                 if(source=="local" || source == AvmFolderBrowser.Tab) yield return Repository.Avm.Browse(state,cursor,p=>page=p);
+                else if(source=="douyin") yield return Repository.Douyin.Browse(state,append,p=>page=p);
                 else yield return Repository.Bilibili.Browse(state,cursor,p=>page=p);
                 if(state.Version!=version) yield break;
                 if(page==null) page=new CatalogPage { Message="加载失败，点此重试" };
@@ -605,6 +614,7 @@ namespace ABPlayer
                     // Preserve already-loaded items and pagination cursor on transient page 2+ errors.
                     state.Loaded=true;
                     nextAppendRetryAt=Time.unscaledTime+2.5f;
+                    if(source=="douyin")PlayerApp.GetVideoPlayerManager()?.OnDouyinPageAppended(state,0);
                     if(visible && !InTasks && state==State)
                     {
                         DrawGrid(false);
@@ -613,10 +623,44 @@ namespace ABPlayer
                     yield break;
                 }
                 state.Loaded=!failed; state.Message=page.Message;
-                if(!append) state.Items.Clear();
-                var keys=new HashSet<string>(state.Items.Select(m=>m.CanonicalKey));
-                int added=0; foreach(var item in page.Items) if(keys.Add(item.CanonicalKey)){state.Items.Add(item); added++;}
+                if(!append && !(source=="douyin" && failed && state.Items.Count>0)) state.Items.Clear();
+                var byKey=new Dictionary<string,CatalogMedia>(StringComparer.Ordinal);
+                foreach(var existing in state.Items) byKey[existing.CanonicalKey]=existing;
+                int added=0;
+                List<string> updatedKeys=null;
+                foreach(var item in page.Items)
+                {
+                    if(byKey.TryGetValue(item.CanonicalKey,out var existing))
+                    {
+                        if(source=="douyin" && DouyinClient.MergeMedia(existing,item))
+                        {
+                            updatedKeys??=new List<string>();
+                            updatedKeys.Add(existing.CanonicalKey);
+                        }
+                        continue;
+                    }
+                    byKey[item.CanonicalKey]=item;
+                    state.Items.Add(item);
+                    added++;
+                }
+                if(updatedKeys!=null && visible && !InTasks && state==State)
+                {
+                    var changedSet=new HashSet<string>(updatedKeys,StringComparer.Ordinal);
+                    foreach(var card in VisibleCards)
+                        if(card && card.Media!=null && changedSet.Contains(card.Media.CanonicalKey))
+                            card.RefreshMetadata();
+                    if(source=="douyin")
+                        foreach(var key in updatedKeys)
+                            if(byKey.TryGetValue(key,out var merged))
+                                OnDouyinMetadataUpdated(DouyinClient.VideoId(merged.Uri));
+                }
                 state.Next=(append && added==0 && page.Items.Count>0) ? "" : page.Next;
+                if(append && source=="douyin"){
+                    state.Next="more";
+                    if(state.Items.Count>0) DouyinClient.SaveDiskCache(state.Tab,state.Items);
+                    if(added==0)nextAppendRetryAt=Time.unscaledTime+3;
+                    PlayerApp.GetVideoPlayerManager()?.OnDouyinPageAppended(state,added);
+                }
                 if (append && source == "bilibili" && category == "short")
                     PlayerApp.GetVideoPlayerManager()?.OnShortPageAppended(state, added);
                 if(visible && !InTasks && state==State)
@@ -640,6 +684,7 @@ namespace ABPlayer
                         BuildToolbar();
                     }
                     DrawGrid(InPcFolders && state.Offset > 0);
+                    if(source=="douyin") EnrichVisibleDouyinCards();
                     if(failed && (state.Items.Count>0 || page.Message!=CatalogTransport.Error(-1)))
                         Feedback(page.Message);
                     if(pendingAutoStartShortRandom && source=="bilibili" && category=="short")
@@ -653,7 +698,8 @@ namespace ABPlayer
                             pendingAutoStartShortRandom = false;
                     }
                     // Prevent client-side filter pagination deadlock when fewer than one viewport of matches fit page 1.
-                    if(!failed && !string.IsNullOrEmpty(state.Next) && state.Items.Count<ActiveColumns*2 && autoChainCount<3)
+                    if(!failed && !string.IsNullOrEmpty(state.Next) && state.Items.Count<ActiveColumns*(source=="douyin"?4:2)
+                        && (source!="douyin" || added>0) && autoChainCount<3 && !state.Loading)
                     {
                         autoChainCount++;
                         Fetch(true);
@@ -872,7 +918,8 @@ namespace ABPlayer
             PlayerApp.GetVideoPlayerManager().PlaySingleMedia(
                 media, item, force2D, part, playlist,
                 randomMode: shortRandom,
-                randomBrowseState: shortRandom ? State : null, force3D: force3D);
+                randomBrowseState: shortRandom ? State : null, force3D: force3D,
+                douyinState: Source=="douyin" && !InTasks && State.Next=="more" ? State : null);
         }
         public void Queue(CatalogMedia media)
         {

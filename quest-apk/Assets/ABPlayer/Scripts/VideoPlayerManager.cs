@@ -1170,13 +1170,55 @@ namespace ABPlayer
             feed.bilibiliCid = desc.Cid;
             feed.seekable = desc.Seekable;
             if (desc.DurationSeconds > 0) feed.duration = (float)desc.DurationSeconds;
-            if (!string.IsNullOrEmpty(desc.Title) && string.IsNullOrEmpty(feed.title)) feed.title = desc.Title;
+            bool isDouyin = string.Equals(desc.Source, "douyin", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(feed.catalogMedia?.Source, "douyin", StringComparison.OrdinalIgnoreCase);
+            bool metadataChanged = false;
+            bool keyMatches = string.IsNullOrEmpty(desc.ContentKey) || feed.catalogMedia == null ||
+                              string.Equals(feed.catalogMedia.CanonicalKey, desc.ContentKey, StringComparison.Ordinal);
+            if (keyMatches)
+            {
+                if (!string.IsNullOrWhiteSpace(desc.Title))
+                {
+                    bool replaceTitle = string.IsNullOrEmpty(feed.title) ||
+                        (isDouyin && (DouyinClient.IsPlaceholderTitle(feed.title) ||
+                            (!DouyinClient.IsPlaceholderTitle(desc.Title) && !string.Equals(feed.title, desc.Title, StringComparison.Ordinal))));
+                    if (replaceTitle)
+                    {
+                        feed.title = desc.Title;
+                        metadataChanged = true;
+                    }
+                }
+                if (!string.IsNullOrWhiteSpace(desc.Author))
+                {
+                    bool replaceAuthor = string.IsNullOrEmpty(feed.author) ||
+                        (isDouyin && (DouyinClient.IsPlaceholderAuthor(feed.author) ||
+                            (!DouyinClient.IsPlaceholderAuthor(desc.Author) && !string.Equals(feed.author, desc.Author, StringComparison.Ordinal))));
+                    if (replaceAuthor)
+                    {
+                        feed.author = desc.Author;
+                        feed.user_name = desc.Author;
+                        metadataChanged = true;
+                    }
+                }
+                if (isDouyin && feed.catalogMedia != null)
+                {
+                    DouyinClient.MergeMetadata(feed.catalogMedia, desc.Title, desc.Author, desc.CoverUrl,
+                        (float)desc.DurationSeconds, authoritative: true);
+                    string dyId = DouyinClient.VideoId(feed.catalogMedia.Uri);
+                    if (dyId.Length > 0) CatalogHomeView.Instance?.OnDouyinMetadataUpdated(dyId);
+                }
+            }
             if (feed.catalogMedia != null)
             {
                 if (desc.AuthorMid > 0 && feed.catalogMedia.AuthorMid <= 0)
                     feed.catalogMedia.AuthorMid = desc.AuthorMid;
                 if (!string.IsNullOrEmpty(desc.AuthorAvatarUrl) && string.IsNullOrEmpty(feed.catalogMedia.Avatar))
                     feed.catalogMedia.Avatar = desc.AuthorAvatarUrl;
+            }
+            if (metadataChanged && ReferenceEquals(feed, CurrentPlayingFeed))
+            {
+                topBar?.RefreshFeedMetadata(feed);
+                PlayerApp.GetPanoModeController()?.UpdateFeedInfo(feed);
             }
 
             if (!manualProjectionOverride && !string.IsNullOrWhiteSpace(desc.ViewType))
