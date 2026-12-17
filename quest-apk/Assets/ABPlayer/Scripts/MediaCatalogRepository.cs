@@ -371,7 +371,7 @@ namespace ABPlayer
                 yield break;
             }
             if(media?.Source=="douyin"){
-                yield return Douyin.ResolveOnlineSource(media,done);
+                yield return Douyin.ResolveOnlineSource(media,done,forceRefresh);
                 yield break;
             }
             yield return Bilibili.ResolveOnlineSource(media, partPage, preferredQuality, done, forceRefresh);

@@ -33,7 +33,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
-/** Uses the official site. No JS interface, intercepted requests or cookie export. */
+/** 2D Douyin web login and fallback browser panel. Exports WebView cookies back to the native API client. */
 public final class DouyinPanelActivity extends Activity {
     private static final int BG=0xff10121b, PAPER=0xff1e2130, INK=0xfff4f5fe, ACCENT=0xffff5577;
     private static final int FILL=ViewGroup.LayoutParams.MATCH_PARENT, AUTO=ViewGroup.LayoutParams.WRAP_CONTENT;
@@ -54,6 +54,8 @@ public final class DouyinPanelActivity extends Activity {
     private boolean ready, failed, desktop;
     private android.os.ResultReceiver catalogReceiver;
     private boolean syncing;
+    private boolean sessionCleared;
+    private String lastPushedCookies = "";
     private String originalAgent;
 
     private int dp(int size) { return Math.round(size*getResources().getDisplayMetrics().density); }
@@ -116,16 +118,88 @@ public final class DouyinPanelActivity extends Activity {
         }
         finish();
     }
+    private String collectDouyinCookies() {
+        try {
+            CookieManager cm = CookieManager.getInstance();
+            cm.flush();
+            java.util.LinkedHashMap<String, String> jar = new java.util.LinkedHashMap<>();
+            String[] origins = {
+                "https://www.douyin.com",
+                "https://live.douyin.com",
+                "https://sso.douyin.com"
+            };
+            for (String origin : origins) {
+                String raw = cm.getCookie(origin);
+                if (raw == null || raw.isEmpty()) continue;
+                for (String part : raw.split(";")) {
+                    String trimmed = part.trim();
+                    int eq = trimmed.indexOf('=');
+                    if (eq <= 0) continue;
+                    String k = trimmed.substring(0, eq).trim();
+                    String v = trimmed.substring(eq + 1).trim();
+                    if (!k.isEmpty() && !v.isEmpty()) jar.put(k, v);
+                }
+            }
+            if (jar.isEmpty()) return "";
+            StringBuilder sb = new StringBuilder();
+            for (java.util.Map.Entry<String, String> e : jar.entrySet()) {
+                if (sb.length() > 0) sb.append("; ");
+                sb.append(e.getKey()).append('=').append(e.getValue());
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+    private boolean hasAuthCookie(String cookies) {
+        if (cookies == null || cookies.isEmpty()) return false;
+        for (String part : cookies.split(";")) {
+            int eq = part.indexOf('=');
+            if (eq <= 0) continue;
+            String name = part.substring(0, eq).trim().toLowerCase(java.util.Locale.ROOT);
+            if ("sessionid".equals(name) || "sessionid_ss".equals(name)
+                    || "sid_tt".equals(name) || "uid_tt".equals(name)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    private void pushCookieSnapshot() {
+        if (catalogReceiver == null) return;
+        String cookies = collectDouyinCookies();
+        if (hasAuthCookie(cookies)) sessionCleared = false;
+        String token = sessionCleared ? "__CLEARED__" : cookies;
+        if (token.isEmpty() || token.equals(lastPushedCookies)) return;
+        lastPushedCookies = token;
+        Bundle result = new Bundle();
+        result.putBoolean("cookiesOnly", true);
+        result.putBoolean("cleared", sessionCleared);
+        result.putString("cookies", sessionCleared ? "" : cookies);
+        catalogReceiver.send(-1, result);
+    }
     private void sendCatalog(int tab,String rows) {
         if(catalogReceiver==null)return;
+        String cookies = collectDouyinCookies();
+        if (hasAuthCookie(cookies)) sessionCleared = false;
         Bundle result=new Bundle();
         result.putString("items",rows);
+        result.putBoolean("cleared", sessionCleared);
+        result.putString("cookies", sessionCleared ? "" : cookies);
         catalogReceiver.send(tab,result);
         catalogReceiver=null;
     }
     private void syncCatalog() {
         if(web==null || failed || syncing)return;
-        if(section>2){tip("先点推荐、关注或收藏，等视频出现后再同步");return;}
+        String cookies = collectDouyinCookies();
+        if (hasAuthCookie(cookies)) {
+            sessionCleared = false;
+            if (section > 2) {
+                sendCatalog(-1, "");
+                finish();
+                return;
+            }
+        }
+        if(section>2){tip("请先完成扫码登录，或切到推荐/关注/收藏后再同步");return;}
         final int tab=section;
         final WebView current=web;
         syncing=true;
@@ -133,7 +207,12 @@ public final class DouyinPanelActivity extends Activity {
             syncing=false;
             if(web!=current || section!=tab || isFinishing() || isDestroyed())return;
             if(!DouyinSite.hasRows(rows)){
-                tip(DouyinSite.problem(rows).equals("route")?"当前页面与栏目不符，请重新选择栏目":"未发现视频，请等作品出现或滚动后重试");
+                if (hasAuthCookie(collectDouyinCookies())) {
+                    sendCatalog(-1, "");
+                    finish();
+                    return;
+                }
+                tip(DouyinSite.problem(rows).equals("route")?"当前页面与栏目不符，请重新选择栏目":"未发现登录态或视频，请先登录或等作品出现后重试");
                 return;
             }
             CookieManager.getInstance().flush();
@@ -152,10 +231,12 @@ public final class DouyinPanelActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("清除抖音窗口的登录状态？")
             .setMessage("将清除此窗口的网页数据。手机、系统浏览器和 B 站登录不受影响。")
             .setNegativeButton("取消",null).setPositiveButton("清除",(d,which)->{
+                sessionCleared=true;
                 destroyWeb();
                 WebStorage.getInstance().deleteAllData();
                 CookieManager.getInstance().removeAllCookies(done->{
                     CookieManager.getInstance().flush();
+                    pushCookieSnapshot();
                     if(!isFinishing() && !isDestroyed()) {section=0;startWeb();}
                 });
             }).show();
@@ -192,7 +273,7 @@ public final class DouyinPanelActivity extends Activity {
         bar.setGravity(Gravity.CENTER_VERTICAL); bar.setPadding(dp(7),dp(7),dp(7),dp(7));
         root.addView(bar,new LinearLayout.LayoutParams(FILL,AUTO));
         action(bar,PANEL_ONLY.equals(getPackageName())?"ABPlayer":"返回",this::leave);
-        if(catalogReceiver!=null)action(bar,"同步到片库",this::syncCatalog);
+        if(catalogReceiver!=null)action(bar,"完成登录 / 同步",this::syncCatalog);
         HorizontalScrollView scroll=new HorizontalScrollView(this);
         bar.addView(scroll,new LinearLayout.LayoutParams(0,AUTO,1));
         LinearLayout row=new LinearLayout(this); row.setGravity(Gravity.CENTER_VERTICAL);
@@ -274,8 +355,13 @@ public final class DouyinPanelActivity extends Activity {
                 @Override public void doUpdateVisitedHistory(WebView v,String url,boolean reload) {
                     if(v!=web) return;
                     site.visible();
+                    pushCookieSnapshot();
                     int next=DouyinRoutes.section(url);
                     if(next>=0) { section=next; highlight(next); }
+                }
+                @Override public void onPageFinished(WebView v,String url) {
+                    if(v!=web) return;
+                    pushCookieSnapshot();
                 }
                 @Override public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e) {
                     if(v==web && r.isForMainFrame()) error("网页未能加载，请检查网络");
@@ -336,7 +422,7 @@ public final class DouyinPanelActivity extends Activity {
         else finish();
     }
     @Override protected void onPause() {
-        if(ready) {web.onPause(); CookieManager.getInstance().flush();}
+        if(ready) {web.onPause(); CookieManager.getInstance().flush(); pushCookieSnapshot();}
         super.onPause();
     }
     @Override protected void onResume() {

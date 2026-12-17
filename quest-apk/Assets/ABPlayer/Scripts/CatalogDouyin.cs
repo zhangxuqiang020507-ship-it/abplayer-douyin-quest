@@ -14,6 +14,8 @@ namespace ABPlayer
         bool returningFromDouyinLogin;
         bool douyinPrewarmScheduled;
         float nextDouyinPanelPoll;
+        float douyinDiskCacheFlushAt = -1f;
+        string douyinDiskCacheFlushTab = "";
 
         internal void ScheduleDouyinPrewarm()
         {
@@ -23,8 +25,8 @@ namespace ABPlayer
         }
         System.Collections.IEnumerator PrewarmDouyinDelayed()
         {
-            yield return new WaitForSecondsRealtime(2.0f);
-            if(Repository?.Douyin!=null) Repository.Douyin.Prewarm();
+            yield return new WaitForSecondsRealtime(0.4f);
+            if(Repository?.Douyin!=null) yield return Repository.Douyin.PrewarmAsync();
         }
 
         void BuildDouyinBar()
@@ -104,7 +106,11 @@ namespace ABPlayer
                         if(latest==null) latest=card.Media;
                     }
                 }
-                if(State!=null && State.Items.Count>0) DouyinClient.SaveDiskCache(State.Tab, State.Items);
+                if(State!=null && State.Items.Count>0)
+                {
+                    douyinDiskCacheFlushTab = State.Tab;
+                    douyinDiskCacheFlushAt = Time.realtimeSinceStartup + 1.2f;
+                }
             }
             PlayerApp.GetVideoPlayerManager()?.SyncDouyinMetadata(id, cached, latest);
         }
@@ -140,14 +146,35 @@ namespace ABPlayer
         // Quest can keep the 2D panel and Unity resumed at the same time.
         void PollDouyinPanel()
         {
+            if (douyinDiskCacheFlushAt > 0f && Time.realtimeSinceStartup >= douyinDiskCacheFlushAt)
+            {
+                douyinDiskCacheFlushAt = -1f;
+                if (State != null && Source == "douyin" && State.Tab == douyinDiskCacheFlushTab && State.Items.Count > 0)
+                    DouyinClient.SaveDiskCache(State.Tab, State.Items);
+            }
 #if UNITY_ANDROID && !UNITY_EDITOR
             if(!returningFromDouyinLogin || Time.realtimeSinceStartup<nextDouyinPanelPoll)return;
             nextDouyinPanelPoll=Time.realtimeSinceStartup+.4f;
             string data;
+            string exportedCookies="";
             try{
                 using var bridge=new AndroidJavaClass("com.abplayer.xr.DouyinVrBridge");
-                data=bridge.CallStatic<string>("takePanelResult");
+                exportedCookies=bridge.CallStatic<string>("takePanelCookies")??"";
+                data=bridge.CallStatic<string>("takePanelResult")??"";
             }catch(Exception){returningFromDouyinLogin=false;Feedback("未接到栏目结果，请刷新");return;}
+
+            bool cookiesChanged=false;
+            if(!string.IsNullOrEmpty(exportedCookies)){
+                bool cleared=string.Equals(exportedCookies,"__CLEARED__",StringComparison.Ordinal);
+                cookiesChanged=Repository.Douyin.ApplyWebPanelCookies(cleared?"":exportedCookies,cleared);
+                if(cookiesChanged){
+                    foreach(var pair in states)if(pair.Key.StartsWith("douyin/",StringComparison.Ordinal))pair.Value.Invalidate();
+                    if(string.IsNullOrEmpty(data) && visible && Source=="douyin" && !InTasks){
+                        Show();
+                        Feedback(cleared?"已清除抖音登录状态":"已同步抖音登录状态");
+                    }
+                }
+            }
             if(string.IsNullOrEmpty(data))return;
             returningFromDouyinLogin=false;
             Repository.Douyin.Cancel();
@@ -169,7 +196,11 @@ namespace ABPlayer
                     return;
                 }
             }
-            if(visible && Source=="douyin" && !InTasks)Show();
+            if(visible && Source=="douyin" && !InTasks)
+            {
+                Show();
+                if(cookiesChanged) Feedback(Repository.Douyin.IsLoggedIn?"已同步抖音登录状态":"已清除抖音登录状态");
+            }
 #endif
         }
     }

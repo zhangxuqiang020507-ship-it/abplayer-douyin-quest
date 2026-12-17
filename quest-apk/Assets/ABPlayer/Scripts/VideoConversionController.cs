@@ -1082,7 +1082,13 @@ namespace ABPlayer
             PlayerApp.GetAppModel()?.SetCurrentFeed(feed);
             PlayerApp.GetViewModel()?.SwitchToFeedStreamView();
             PlayFeed(feed,activePlaylistIndex >= 0 ? activePlaylistIndex : 0);
-            if(media.Source=="douyin" && activePlaylistIndex>=activePlaylist.Count-4) FetchDouyinNext();
+            if(media.Source=="douyin"){
+                if(activePlaylistIndex>=activePlaylist.Count-4) FetchDouyinNext();
+                if(activePlaylistIndex>=0 && activePlaylistIndex+1<activePlaylist.Count){
+                    DouyinClient.PrewarmVideoById(activePlaylist[activePlaylistIndex+1]?.Uri);
+                    PreloadAdjacentMedia(1);
+                }
+            }
         }
         bool stereoFromConvertedTrack;
         bool autoFallback2DUsed;
